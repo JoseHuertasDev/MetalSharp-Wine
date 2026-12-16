@@ -636,8 +636,9 @@ static void fkeys_apply(void)
             mainMenu = [[[NSMenu alloc] init] autorelease];
 
             // Application menu
-            submenu = [[[NSMenu alloc] initWithTitle:WineLocalizedString(STRING_MENU_WINE)] autorelease];
             bundleName = [[NSBundle mainBundle] objectForInfoDictionaryKey:(NSString*)kCFBundleNameKey];
+            NSString* appMenuTitle = [bundleName length] ? bundleName : WineLocalizedString(STRING_MENU_WINE);
+            submenu = [[[NSMenu alloc] initWithTitle:appMenuTitle] autorelease];
 
             if ([bundleName length])
                 title = [NSString stringWithFormat:WineLocalizedString(STRING_MENU_ITEM_HIDE_APPNAME), bundleName];
@@ -663,7 +664,7 @@ static void fkeys_apply(void)
             item = [submenu addItemWithTitle:title action:@selector(terminate:) keyEquivalent:@"q"];
             [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
             item = [[[NSMenuItem alloc] init] autorelease];
-            [item setTitle:WineLocalizedString(STRING_MENU_WINE)];
+            [item setTitle:appMenuTitle];
             [item setSubmenu:submenu];
             [mainMenu addItem:item];
 

@@ -59,6 +59,9 @@
 # include <sys/sysctl.h>
 #endif
 #ifdef __APPLE__
+# include <ctype.h>
+# include <copyfile.h>
+# include <sys/clonefile.h>
 # include <CoreFoundation/CoreFoundation.h>
 # define LoadResource MacLoadResource
 # define GetCurrentThread MacGetCurrentThread
@@ -599,16 +602,346 @@ static void preloader_exec( char **argv )
     execv( argv[1], argv + 1 );
 }
 
+#ifdef __APPLE__
+
+static BOOL is_system_helper_program( const char *image_path )
+{
+    const char *base, *slash, *bslash;
+    static const char * const helpers[] = {
+        "wineboot", "services", "winedevice", "plugplay", "rpcss",
+        "svchost", "explorer", "conhost", "winemenubuilder", "rundll32",
+        "fexofflinecompiler64", "fexofflinecompiler32", NULL
+    };
+
+    if (!image_path || !*image_path) return TRUE;
+    if (strcasestr( image_path, "system32" ) || strcasestr( image_path, "syswow64" )) return TRUE;
+
+    slash = strrchr( image_path, '/' );
+    bslash = strrchr( image_path, '\\' );
+    base = (slash && (!bslash || slash > bslash)) ? slash + 1 : (bslash ? bslash + 1 : image_path);
+
+    for (int i = 0; helpers[i]; i++)
+    {
+        size_t len = strlen( helpers[i] );
+        if (!strncasecmp( base, helpers[i], len ) &&
+            (base[len] == 0 || !strcasecmp( base + len, ".exe" )))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static char *extract_app_name( const char *image_path )
+{
+    const char *base, *slash, *bslash;
+    size_t len;
+    char *name;
+    BOOL has_upper = FALSE;
+
+    if (!image_path || !*image_path) return NULL;
+    slash = strrchr( image_path, '/' );
+    bslash = strrchr( image_path, '\\' );
+    base = (slash && (!bslash || slash > bslash)) ? slash + 1 : (bslash ? bslash + 1 : image_path);
+    len = strlen( base );
+    if (len > 4 && !strcasecmp( base + len - 4, ".exe" )) len -= 4;
+    if (!len) return NULL;
+
+    name = malloc( len + 1 );
+    if (!name) return NULL;
+    memcpy( name, base, len );
+    name[len] = 0;
+
+    for (size_t i = 0; i < len; i++)
+    {
+        if (name[i] >= 'A' && name[i] <= 'Z') { has_upper = TRUE; break; }
+    }
+    if (!has_upper && name[0] >= 'a' && name[0] <= 'z')
+        name[0] = (char)(name[0] - 'a' + 'A');
+
+    return name;
+}
+
+static char *sanitize_bundle_slug( const char *name )
+{
+    size_t len = name ? strlen( name ) : 0;
+    char *slug = malloc( len + 16 );
+    size_t out = 0;
+    BOOL prev_dash = TRUE;
+
+    if (!slug) return NULL;
+    for (size_t i = 0; i < len && out < 64; i++)
+    {
+        unsigned char c = (unsigned char)name[i];
+        if (isalnum( c ))
+        {
+            slug[out++] = (char)c;
+            prev_dash = FALSE;
+        }
+        else if (!prev_dash)
+        {
+            slug[out++] = '-';
+            prev_dash = TRUE;
+        }
+    }
+    while (out > 0 && slug[out - 1] == '-') out--;
+    if (out == 0)
+    {
+        strcpy( slug, "WindowsApp" );
+        return slug;
+    }
+    slug[out] = 0;
+    return slug;
+}
+
+static void mkdir_p( const char *path )
+{
+    char *copy = strdup( path );
+    char *p;
+    if (!copy) return;
+    for (p = copy + 1; *p; p++)
+    {
+        if (*p == '/')
+        {
+            *p = 0;
+            mkdir( copy, 0755 );
+            *p = '/';
+        }
+    }
+    mkdir( copy, 0755 );
+    free( copy );
+}
+
+static char *get_bundle_cache_dir( void )
+{
+    const char *home = getenv( "HOME" );
+    char *dir = NULL;
+    if (home && *home)
+    {
+        if (asprintf( &dir, "%s/Library/Caches/blackwine/loaders", home ) < 0) return NULL;
+    }
+    else
+    {
+        if (asprintf( &dir, "/tmp/blackwine-loaders-%d", (int)getuid() ) < 0) return NULL;
+    }
+    mkdir_p( dir );
+    return dir;
+}
+
+static void append_xml_escaped( char **buf, size_t *len, size_t *cap, const char *str )
+{
+    for (; str && *str; str++)
+    {
+        const char *rep = NULL;
+        char ch[2] = { *str, 0 };
+        if (*str == '&') rep = "&amp;";
+        else if (*str == '<') rep = "&lt;";
+        else if (*str == '>') rep = "&gt;";
+        else rep = ch;
+        size_t rlen = strlen( rep );
+        if (*len + rlen + 1 > *cap)
+        {
+            size_t ncap = (*cap + rlen + 256) * 2;
+            char *nbuf = realloc( *buf, ncap );
+            if (!nbuf) return;
+            *buf = nbuf;
+            *cap = ncap;
+        }
+        memcpy( *buf + *len, rep, rlen );
+        *len += rlen;
+        (*buf)[*len] = 0;
+    }
+}
+
+static void append_literal( char **buf, size_t *len, size_t *cap, const char *str )
+{
+    size_t slen = strlen( str );
+    if (*len + slen + 1 > *cap)
+    {
+        size_t ncap = (*cap + slen + 256) * 2;
+        char *nbuf = realloc( *buf, ncap );
+        if (!nbuf) return;
+        *buf = nbuf;
+        *cap = ncap;
+    }
+    memcpy( *buf + *len, str, slen );
+    *len += slen;
+    (*buf)[*len] = 0;
+}
+
+static BOOL write_bundle_info_plist( const char *plist_path, const char *display_name,
+                                     const char *exec_name, const char *category, BOOL has_icon )
+{
+    size_t len = 0, cap = 1024;
+    char *xml = calloc( 1, cap );
+    char *tmp = NULL;
+    FILE *f;
+    struct stat st;
+    BOOL same = FALSE;
+
+    if (!xml) return FALSE;
+    append_literal( &xml, &len, &cap,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        "<plist version=\"1.0\">\n<dict>\n"
+        "    <key>CFBundleExecutable</key>\n    <string>" );
+    append_xml_escaped( &xml, &len, &cap, exec_name );
+    append_literal( &xml, &len, &cap, "</string>\n    <key>CFBundleIdentifier</key>\n    <string>io.blackwine.hosted." );
+    append_xml_escaped( &xml, &len, &cap, exec_name );
+    append_literal( &xml, &len, &cap, "</string>\n    <key>CFBundleName</key>\n    <string>" );
+    append_xml_escaped( &xml, &len, &cap, display_name );
+    append_literal( &xml, &len, &cap, "</string>\n    <key>CFBundleDisplayName</key>\n    <string>" );
+    append_xml_escaped( &xml, &len, &cap, display_name );
+    append_literal( &xml, &len, &cap, "</string>\n    <key>CFBundleInfoDictionaryVersion</key>\n    <string>6.0</string>\n"
+        "    <key>CFBundlePackageType</key>\n    <string>APPL</string>\n"
+        "    <key>NSPrincipalClass</key>\n    <string>WineApplication</string>\n"
+        "    <key>LSApplicationCategoryType</key>\n    <string>" );
+    append_xml_escaped( &xml, &len, &cap, (category && *category) ? category : "public.app-category.utilities" );
+    append_literal( &xml, &len, &cap, "</string>\n    <key>LSUIElement</key>\n    <string>1</string>\n" );
+    if (has_icon)
+        append_literal( &xml, &len, &cap, "    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>\n" );
+    append_literal( &xml, &len, &cap, "</dict>\n</plist>\n" );
+
+    if (!stat( plist_path, &st ) && (size_t)st.st_size == len && (f = fopen( plist_path, "rb" )))
+    {
+        char *existing = malloc( len + 1 );
+        if (existing && fread( existing, 1, len, f ) == len && !memcmp( existing, xml, len ))
+            same = TRUE;
+        free( existing );
+        fclose( f );
+    }
+    if (same) { free( xml ); return TRUE; }
+
+    if (asprintf( &tmp, "%s.%d", plist_path, (int)getpid() ) < 0) { free( xml ); return FALSE; }
+    if (!(f = fopen( tmp, "wb" ))) { free( tmp ); free( xml ); return FALSE; }
+    if (fwrite( xml, 1, len, f ) != len || fclose( f ) || rename( tmp, plist_path ))
+    {
+        unlink( tmp );
+        free( tmp );
+        free( xml );
+        return FALSE;
+    }
+    free( tmp );
+    free( xml );
+    return TRUE;
+}
+
+static BOOL sync_symlink( const char *target, const char *link_path )
+{
+    char existing[PATH_MAX];
+    char *tmp = NULL;
+    ssize_t n = readlink( link_path, existing, sizeof(existing) - 1 );
+    if (n >= 0)
+    {
+        existing[n] = 0;
+        if (!strcmp( existing, target )) return TRUE;
+    }
+    if (asprintf( &tmp, "%s.%d", link_path, (int)getpid() ) < 0) return FALSE;
+    unlink( tmp );
+    if (symlink( target, tmp ) || rename( tmp, link_path ))
+    {
+        unlink( tmp );
+        free( tmp );
+        return !symlink( target, link_path );
+    }
+    free( tmp );
+    return TRUE;
+}
+
+static BOOL copy_loader_into_bundle( const char *wineloader_path, const char *path )
+{
+    struct stat src_st, dst_st;
+    char *tmp = NULL;
+    BOOL ok;
+
+    if (!stat( wineloader_path, &src_st ) && !stat( path, &dst_st ) &&
+        dst_st.st_nlink == 1 &&
+        dst_st.st_size == src_st.st_size &&
+        dst_st.st_mtimespec.tv_sec == src_st.st_mtimespec.tv_sec &&
+        dst_st.st_mtimespec.tv_nsec == src_st.st_mtimespec.tv_nsec)
+    {
+        return TRUE;
+    }
+    if (asprintf( &tmp, "%s.%d", path, (int)getpid() ) < 0) return FALSE;
+    unlink( tmp );
+    ok = !clonefile( wineloader_path, tmp, 0 ) || !copyfile( wineloader_path, tmp, NULL, COPYFILE_ALL );
+    if (ok) ok = !rename( tmp, path );
+    if (!ok) unlink( tmp );
+    free( tmp );
+    return ok || (!stat( path, &dst_st ) && dst_st.st_size == src_st.st_size);
+}
+
+static char *create_app_bundle_loader( const char *wineloader_path, const char *display_name,
+                                       const char *category, const char *icon_path )
+{
+    char *cache_dir = NULL, *slug = NULL, *bundle = NULL, *contents = NULL;
+    char *macos = NULL, *resources = NULL, *plist = NULL, *ntdll = NULL;
+    char *ntdll_target = NULL, *icon_dst = NULL, *exec_path = NULL;
+    char *loader_dir = NULL;
+    BOOL has_icon = FALSE;
+    BOOL ok = FALSE;
+
+    if (!wineloader_path || !display_name || !*display_name) return NULL;
+    if (!(cache_dir = get_bundle_cache_dir())) return NULL;
+    if (!(slug = sanitize_bundle_slug( display_name ))) goto done;
+    if (!(loader_dir = realpath_dirname( wineloader_path ))) goto done;
+
+    if (asprintf( &bundle, "%s/%s.app", cache_dir, slug ) < 0) bundle = NULL;
+    if (bundle && asprintf( &contents, "%s/Contents", bundle ) < 0) contents = NULL;
+    if (contents && asprintf( &macos, "%s/MacOS", contents ) < 0) macos = NULL;
+    if (contents && asprintf( &resources, "%s/Resources", contents ) < 0) resources = NULL;
+    if (contents && asprintf( &plist, "%s/Info.plist", contents ) < 0) plist = NULL;
+    if (macos && asprintf( &ntdll, "%s/ntdll.so", macos ) < 0) ntdll = NULL;
+    if (asprintf( &ntdll_target, "%s/ntdll.so", loader_dir ) < 0) ntdll_target = NULL;
+    if (resources && asprintf( &icon_dst, "%s/AppIcon.icns", resources ) < 0) icon_dst = NULL;
+    if (macos && asprintf( &exec_path, "%s/%s", macos, slug ) < 0) exec_path = NULL;
+    if (!plist || !ntdll || !ntdll_target || !resources || !icon_dst || !exec_path ||
+        strlen( exec_path ) >= PATH_MAX)
+        goto done;
+
+    mkdir( bundle, 0755 );
+    mkdir( contents, 0755 );
+    mkdir( macos, 0755 );
+    mkdir( resources, 0755 );
+
+    if (icon_path && *icon_path && !access( icon_path, R_OK ))
+        has_icon = sync_symlink( icon_path, icon_dst );
+    else
+        has_icon = !access( icon_dst, R_OK );
+
+    if (!write_bundle_info_plist( plist, display_name, slug, category, has_icon ))
+        goto done;
+    if (!sync_symlink( ntdll_target, ntdll ))
+        goto done;
+    ok = copy_loader_into_bundle( wineloader_path, exec_path );
+
+done:
+    free( cache_dir );
+    free( slug );
+    free( loader_dir );
+    free( bundle );
+    free( contents );
+    free( macos );
+    free( resources );
+    free( plist );
+    free( ntdll );
+    free( ntdll_target );
+    free( icon_dst );
+    if (ok) return exec_path;
+    free( exec_path );
+    return NULL;
+}
+
+#endif
+
 /* exec the appropriate wine loader for the specified machine */
-static NTSTATUS loader_exec( char **argv, WORD machine )
+static NTSTATUS loader_exec( char **argv, WORD machine, const char *bundle_loader )
 {
     static char noexec[] = "WINELOADERNOEXEC=1";
 
     putenv( noexec );
 
-    if (((argv[1] = get_alternate_wineloader( machine )))) preloader_exec( argv );
+    if (!bundle_loader && ((argv[1] = get_alternate_wineloader( machine )))) preloader_exec( argv );
 
-    argv[1] = strdup( wineloader );
+    argv[1] = strdup( bundle_loader ? bundle_loader : wineloader );
     preloader_exec( argv );
     return STATUS_INVALID_IMAGE_FORMAT;
 }
@@ -639,7 +972,7 @@ NTSTATUS exec_wineloader( char **argv, int socketfd, const struct pe_image_info 
         putenv( preloader_reserve );
     }
 
-    return loader_exec( argv, machine );
+    return loader_exec( argv, machine, NULL );
 }
 
 
@@ -761,10 +1094,24 @@ NTSTATUS spawn_wineloader( pid_t *pid, char **argv, int socketfd, const struct p
         err = spawn_loader( pid, argv, env, actions, flags, &sigdefault );
         free( argv[1] );
     }
-    if (err && (argv[1] = strdup( wineloader )))
+    if (err)
     {
-        err = spawn_loader( pid, argv, env, actions, flags, &sigdefault );
-        free( argv[1] );
+        char *bundle_loader = NULL;
+        if (argv[2] && !is_system_helper_program( argv[2] ))
+        {
+            char *child_name = extract_app_name( argv[2] );
+            if (child_name)
+            {
+                bundle_loader = create_app_bundle_loader( wineloader, child_name, NULL, NULL );
+                free( child_name );
+            }
+        }
+        argv[1] = bundle_loader ? bundle_loader : strdup( wineloader );
+        if (argv[1])
+        {
+            err = spawn_loader( pid, argv, env, actions, flags, &sigdefault );
+            free( argv[1] );
+        }
     }
     free( env );
     if (err) ERR( "could not start the loader: %s\n", strerror( err ));
@@ -2800,7 +3147,32 @@ static void reexec_loader( int argc, char *argv[], char *extra_arg )
     /* default to 32-bit loader to support 32-bit prefixes */
     if (machine == IMAGE_FILE_MACHINE_AMD64) machine = IMAGE_FILE_MACHINE_I386;
 
-    loader_exec( new_argv, machine );
+#ifdef __APPLE__
+    {
+        const char *env_name = getenv( "BLACKWINE_APP_NAME" );
+        const char *env_cat = getenv( "BLACKWINE_APP_CATEGORY" );
+        const char *env_icon = getenv( "BLACKWINE_APP_ICON" );
+        char *extracted = NULL;
+        const char *display_name = (env_name && *env_name) ? env_name : NULL;
+        char *bundle_loader = NULL;
+
+        if (!display_name && new_argv[2] && !is_system_helper_program( new_argv[2] ))
+            display_name = extracted = extract_app_name( new_argv[2] );
+
+        if (display_name)
+            bundle_loader = create_app_bundle_loader( wineloader, display_name, env_cat, env_icon );
+
+        unsetenv( "BLACKWINE_APP_NAME" );
+        unsetenv( "BLACKWINE_APP_CATEGORY" );
+        unsetenv( "BLACKWINE_APP_ICON" );
+        free( extracted );
+
+        loader_exec( new_argv, machine, bundle_loader );
+        free( bundle_loader );
+    }
+#else
+    loader_exec( new_argv, machine, NULL );
+#endif
     fatal_error( "could not exec the wine loader\n" );
 }
 

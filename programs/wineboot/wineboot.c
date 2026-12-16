@@ -1749,7 +1749,8 @@ static void update_wineprefix( BOOL force )
 
         if ((process = start_rundll32( inf_path, L"PreInstall", IMAGE_FILE_MACHINE_TARGET_HOST )))
         {
-            HWND hwnd = show_wait_window();
+            const char *no_wait = getenv( "WINE_NO_WAIT_WINDOW" );
+            HWND hwnd = (no_wait && atoi( no_wait )) ? 0 : show_wait_window();
             for (;;)
             {
                 if (process)
@@ -1770,7 +1771,7 @@ static void update_wineprefix( BOOL force )
                     process = start_rundll32( inf_path, L"Wow64Install", machines[count].Machine );
                 count++;
             }
-            DestroyWindow( hwnd );
+            if (hwnd) DestroyWindow( hwnd );
         }
         install_root_pnp_devices();
         update_user_profile();
