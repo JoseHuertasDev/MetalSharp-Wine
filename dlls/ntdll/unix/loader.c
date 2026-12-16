@@ -608,7 +608,7 @@ static BOOL is_system_helper_program( const char *image_path )
 {
     const char *base, *slash, *bslash;
     static const char * const helpers[] = {
-        "wineboot", "services", "winedevice", "plugplay", "rpcss",
+        "wineboot", "msiexec", "services", "winedevice", "plugplay", "rpcss",
         "svchost", "explorer", "conhost", "winemenubuilder", "rundll32",
         "fexofflinecompiler64", "fexofflinecompiler32", NULL
     };
@@ -3156,15 +3156,20 @@ static void reexec_loader( int argc, char *argv[], char *extra_arg )
         const char *display_name = (env_name && *env_name) ? env_name : NULL;
         char *bundle_loader = NULL;
 
-        if (!display_name && new_argv[2] && !is_system_helper_program( new_argv[2] ))
-            display_name = extracted = extract_app_name( new_argv[2] );
+        if (new_argv[2] && !is_system_helper_program( new_argv[2] ))
+        {
+            if (!display_name)
+                display_name = extracted = extract_app_name( new_argv[2] );
+            if (display_name)
+                bundle_loader = create_app_bundle_loader( wineloader, display_name, env_cat, env_icon );
+        }
 
-        if (display_name)
-            bundle_loader = create_app_bundle_loader( wineloader, display_name, env_cat, env_icon );
-
-        unsetenv( "BLACKWINE_APP_NAME" );
-        unsetenv( "BLACKWINE_APP_CATEGORY" );
-        unsetenv( "BLACKWINE_APP_ICON" );
+        if (bundle_loader)
+        {
+            unsetenv( "BLACKWINE_APP_NAME" );
+            unsetenv( "BLACKWINE_APP_CATEGORY" );
+            unsetenv( "BLACKWINE_APP_ICON" );
+        }
         free( extracted );
 
         loader_exec( new_argv, machine, bundle_loader );

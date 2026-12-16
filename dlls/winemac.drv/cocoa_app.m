@@ -637,6 +637,12 @@ static void fkeys_apply(void)
 
             // Application menu
             bundleName = [[NSBundle mainBundle] objectForInfoDictionaryKey:(NSString*)kCFBundleNameKey];
+            if (![bundleName length])
+            {
+                const char* envName = getenv("BLACKWINE_APP_NAME");
+                if (envName && *envName)
+                    bundleName = [NSString stringWithUTF8String:envName];
+            }
             NSString* appMenuTitle = [bundleName length] ? bundleName : WineLocalizedString(STRING_MENU_WINE);
             submenu = [[[NSMenu alloc] initWithTitle:appMenuTitle] autorelease];
 
