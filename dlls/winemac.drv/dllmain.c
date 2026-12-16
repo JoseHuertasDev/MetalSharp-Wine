@@ -202,6 +202,16 @@ NTSTATUS WINAPI macdrv_app_quit_request(void *arg, ULONG size)
     qi->result = TRUE;
     qi->replied = FALSE;
 
+    if (qi->count == 0)
+    {
+        TRACE("no top-level windows to query; replying TRUE and terminating\n");
+        quit_reply(TRUE);
+        HeapFree(GetProcessHeap(), 0, qi->wins);
+        HeapFree(GetProcessHeap(), 0, qi);
+        TerminateProcess(GetCurrentProcess(), 0);
+        return STATUS_SUCCESS;
+    }
+
     for (i = 0; i < qi->count; i++)
     {
         TRACE("sending WM_QUERYENDSESSION to win %p\n", qi->wins[i]);

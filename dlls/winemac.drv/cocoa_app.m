@@ -625,6 +625,14 @@ static void fkeys_apply(void)
         {
             if ([NSApp activationPolicy] == NSApplicationActivationPolicyProhibited)
                 [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            if (activateIfTransformed)
+                [self tryToActivateIgnoringOtherApps:YES];
+            if (!enable_app_nap && !accessoryAppNapDisabled)
+            {
+                accessoryAppNapDisabled = YES;
+                [[[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                                                                reason:@"Running Windows program"] retain]; // intentional leak
+            }
             return;
         }
 
@@ -1868,7 +1876,10 @@ static void fkeys_apply(void)
     {
         for (WineWindow* w in [NSApp windows])
         {
-            if ([w isKindOfClass:[WineWindow class]] && ![w isMiniaturized] && [w isVisible] && [w presentsVisibleContent])
+            if ([w isKindOfClass:[WineWindow class]] && ![w isMiniaturized] && [w isVisible] &&
+                [w screen] && [w alphaValue] > 0.0 &&
+                NSWidth(w.frame) > 1.0 && NSHeight(w.frame) > 1.0 &&
+                [w presentsVisibleContent])
                 return YES;
         }
 
@@ -2754,6 +2765,8 @@ static void fkeys_apply(void)
         {
             if ([w isKindOfClass:[WineWindow class]] &&
                 ([w wouldBeVisible] || [w isMiniaturized]) &&
+                [w alphaValue] > 0.0 &&
+                NSWidth(w.frame) > 1.0 && NSHeight(w.frame) > 1.0 &&
                 [w presentsVisibleContent])
             {
                 targetWindow = w;
@@ -2764,15 +2777,21 @@ static void fkeys_apply(void)
 
         if ([NSApp isHidden])
             [NSApp unhide:nil];
-        [self unminimizeWindowIfNoneVisible];
+        if ([targetWindow isMiniaturized])
+            [targetWindow deminiaturize:self];
+        else
+            [self unminimizeWindowIfNoneVisible];
 
         front = [self frontWineWindow];
-        if (!front || ![front presentsVisibleContent])
+        if (!front || ![front presentsVisibleContent] ||
+            [front alphaValue] <= 0.0 ||
+            NSWidth(front.frame) <= 1.0 || NSHeight(front.frame) <= 1.0)
             front = targetWindow;
 
+        pendingActivationWindowNumber = [front windowNumber];
         [self tryToActivateIgnoringOtherApps:YES];
 
-        if ([front isVisible])
+        if ([front isVisible] || [front wouldBeVisible])
         {
             [front orderBelow:nil orAbove:nil activate:YES];
             if (!front.preventsAppActivation)
@@ -3038,6 +3057,22 @@ static void fkeys_apply(void)
         if (beenActive)
             [self unminimizeWindowIfNoneVisible];
         beenActive = TRUE;
+
+        if (pendingActivationWindowNumber > 0)
+        {
+            NSWindow *pending = [NSApp windowWithWindowNumber:pendingActivationWindowNumber];
+            pendingActivationWindowNumber = 0;
+            if ([pending isKindOfClass:[WineWindow class]] && [pending isVisible])
+            {
+                WineWindow *wineWin = (WineWindow *)pending;
+                if (!wineWin.preventsAppActivation && !wineWin.disabled && !wineWin.noForeground)
+                {
+                    [wineWin orderFrontRegardless];
+                    [wineWin makeFocused:YES];
+                }
+            }
+        }
+
         [self notifyAccessoryHelpersToActivate];
 
         // If a Wine process terminates abruptly while it has the display captured
@@ -3141,9 +3176,33 @@ static void fkeys_apply(void)
 
         [eventQueuesLock unlock];
 
+        if (ret == NSTerminateLater)
+        {
+            NSUInteger gen = ++quitReplyGeneration;
+            quitReplyPending = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (quitReplyPending && quitReplyGeneration == gen)
+                {
+                    WARN("timed out waiting for Windows process to answer quit request; terminating\n");
+                    quitReplyPending = NO;
+                    [NSApp replyToApplicationShouldTerminate:YES];
+                }
+            });
+        }
+
         macdrv_release_event(event);
 
         return ret;
+    }
+
+    - (void) completeQuitReply:(BOOL)reply
+    {
+        if (!quitReplyPending)
+            return;
+        quitReplyPending = NO;
+        quitReplyGeneration++;
+        [NSApp replyToApplicationShouldTerminate:reply];
     }
 
     - (void)applicationWillBecomeActive:(NSNotification *)notification
@@ -3454,7 +3513,7 @@ void macdrv_set_application_icon(CFArrayRef images)
 void macdrv_quit_reply(int reply)
 {
     OnMainThread(^{
-        [NSApp replyToApplicationShouldTerminate:reply];
+        [[WineApplicationController sharedController] completeQuitReply:(reply != 0)];
     });
 }
 

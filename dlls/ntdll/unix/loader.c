@@ -636,6 +636,10 @@ static BOOL is_accessory_helper_program( const char *image_path )
     const char *base, *slash, *bslash;
     static const char * const helpers[] = {
         "steamwebhelper", "epicwebhelper", "unrealcefsubprocess", "cefprocess",
+        "eacefsubprocess", "eabackgroundservice", "ealocalhostsvc", "ealaunchhelper",
+        "igoproxy", "igoproxy32", "igoproxy64", "originlegacycli",
+        "eaconnect_microsoft", "link2ea",
+        "steamservice", "steamsysinfo",
         "qtwebengineprocess", "crashpad_handler", "crashreporter",
         "steamerrorreporter", "gameoverlayui", "gldriverquery",
         "vulkandriverquery", "fossilize_replay", NULL

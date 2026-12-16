@@ -103,6 +103,10 @@ extern CGFloat macdrv_primary_notch_strip(void);
     NSImage* applicationIcon;
 
     BOOL beenActive;
+    BOOL accessoryAppNapDisabled;
+    NSInteger pendingActivationWindowNumber;
+    BOOL quitReplyPending;
+    NSUInteger quitReplyGeneration;
 
     NSMutableSet* windowsBeingDragged;
 }
