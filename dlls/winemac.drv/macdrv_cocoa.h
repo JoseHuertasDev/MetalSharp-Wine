@@ -513,6 +513,7 @@ extern bool macdrv_gcmouse_moved_since(unsigned long time_ms);
 /* window */
 struct macdrv_window_features {
     unsigned int    title_bar:1;
+    unsigned int    transparent_titlebar:1;
     unsigned int    close_button:1;
     unsigned int    minimize_button:1;
     unsigned int    resizable:1;

@@ -78,6 +78,7 @@ static NSUInteger style_mask_for_features(const struct macdrv_window_features* w
     if (wf->title_bar)
     {
         style_mask = NSWindowStyleMaskTitled;
+        if (wf->transparent_titlebar) style_mask |= NSWindowStyleMaskFullSizeContentView;
         if (wf->close_button) style_mask |= NSWindowStyleMaskClosable;
         if (wf->minimize_button) style_mask |= NSWindowStyleMaskMiniaturizable;
         if (wf->resizable || wf->maximize_button) style_mask |= NSWindowStyleMaskResizable;
@@ -971,6 +972,8 @@ static inline BOOL stage_manager_enabled(void)
         [window setHidesOnDeactivate:NO];
         [window setReleasedWhenClosed:NO];
 
+        [window setTitlebarAppearsTransparent:wf->transparent_titlebar];
+        [window setTitleVisibility:(wf->transparent_titlebar ? NSWindowTitleHidden : NSWindowTitleVisible)];
         [window disableCursorRects];
         [window setShowsResizeIndicator:NO];
         [window setHasShadow:wf->shadow];
@@ -1107,11 +1110,30 @@ static inline BOOL stage_manager_enabled(void)
         }
     }
 
+    - (BOOL) isPointInStandardWindowButton:(NSPoint)screenPoint
+    {
+        static const NSWindowButton buttons[] = {
+            NSWindowCloseButton,
+            NSWindowMiniaturizeButton,
+            NSWindowZoomButton,
+            NSWindowFullScreenButton,
+        };
+        NSPoint winPt = [self convertRectFromScreen:NSMakeRect(screenPoint.x, screenPoint.y, 0, 0)].origin;
+        for (int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
+        {
+            NSButton* button = [self standardWindowButton:buttons[i]];
+            if (button && ![button isHidden] && [button superview] &&
+                [button hitTest:[button.superview convertPoint:winPt fromView:nil]])
+                return YES;
+        }
+        return NO;
+    }
+
     - (void) setWindowFeatures:(const struct macdrv_window_features*)wf
     {
         static const NSUInteger usedStyles = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
                                              NSWindowStyleMaskResizable | NSWindowStyleMaskUtilityWindow | NSWindowStyleMaskBorderless |
-                                             NSWindowStyleMaskNonactivatingPanel;
+                                             NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskFullSizeContentView;
         NSUInteger currentStyle = [self styleMask];
         NSUInteger newStyle = style_mask_for_features(wf) | (currentStyle & ~usedStyles);
         newStyle = macdrv_cocoa_fullscreen_style(self, newStyle);
@@ -1157,6 +1179,8 @@ static inline BOOL stage_manager_enabled(void)
         }
 
         resizable = wf->resizable;
+        [self setTitlebarAppearsTransparent:wf->transparent_titlebar];
+        [self setTitleVisibility:(wf->transparent_titlebar ? NSWindowTitleHidden : NSWindowTitleVisible)];
         [self adjustFeaturesForState];
         [self setHasShadow:wf->shadow];
     }

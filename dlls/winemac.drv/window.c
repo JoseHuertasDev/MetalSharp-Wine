@@ -111,6 +111,22 @@ static struct macdrv_window_features get_window_features_for_style(DWORD style, 
     return wf;
 }
 
+static BOOL rect_covers_monitor(const RECT *rect)
+{
+    MONITORINFO info = {.cbSize = sizeof(info)};
+    HMONITOR monitor;
+    UINT context;
+    BOOL ret;
+
+    context = NtUserSetThreadDpiAwarenessContext(NTUSER_DPI_PER_MONITOR_AWARE_V2);
+    ret = (monitor = NtUserMonitorFromRect(rect, MONITOR_DEFAULTTONEAREST)) && NtUserGetMonitorInfo(monitor, &info);
+    NtUserSetThreadDpiAwarenessContext(context);
+
+    return ret && rect->right - rect->left >= info.rcMonitor.right - info.rcMonitor.left &&
+           rect->bottom - rect->top >= info.rcMonitor.bottom - info.rcMonitor.top;
+}
+
+
 /***********************************************************************
  *              get_cocoa_window_features
  */
@@ -119,7 +135,26 @@ static struct macdrv_window_features get_cocoa_window_features(struct macdrv_win
     struct macdrv_window_features wf = {0};
 
     if (ex_style & WS_EX_NOACTIVATE) wf.prevents_app_activation = TRUE;
-    if (EqualRect(&data->rects.window, &data->rects.visible)) return wf;
+    if (EqualRect(&data->rects.window, &data->rects.visible))
+    {
+        /* Apps using WM_NCCALCSIZE for custom titlebars keep WS_CAPTION + system window
+         * controls while collapsing the Win32 non-client frame; give them a transparent
+         * Cocoa titlebar (FullSizeContentView) so close/minimize/zoom and resize work
+         * natively without shifting the client area or breaking borderless fullscreen games. */
+        if (!IsRectEmpty(&data->rects.window) && !data->shaped && !data->fullscreen &&
+            (style & WS_CAPTION) == WS_CAPTION &&
+            (style & (WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) &&
+            !(style & WS_CHILD) &&
+            !(ex_style & (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) &&
+            (data->rects.window.right - data->rects.window.left) >= 200 &&
+            (data->rects.window.bottom - data->rects.window.top) >= 120 &&
+            !rect_covers_monitor(&data->rects.window))
+        {
+            wf = get_window_features_for_style(style, ex_style, FALSE);
+            wf.transparent_titlebar = TRUE;
+        }
+        return wf;
+    }
 
     return get_window_features_for_style(style, ex_style, data->shaped);
 }
@@ -1806,22 +1841,11 @@ BOOL macdrv_GetWindowStyleMasks(HWND hwnd, UINT style, UINT ex_style, UINT *styl
  */
 static BOOL captioned_window_covers_screen(const struct macdrv_win_data *data, unsigned int style)
 {
-    const RECT *rect = &data->rects.window;
-    MONITORINFO info = {.cbSize = sizeof(info)};
-    HMONITOR monitor;
-    UINT context;
-    BOOL ret;
-
     if (!native_fullscreen_captioned) return FALSE;
     if ((style & WS_CAPTION) != WS_CAPTION || (style & (WS_CHILD | WS_MINIMIZE | WS_MAXIMIZE))) return FALSE;
-    if (data->rects.visible.top <= rect->top) return FALSE;
+    if (data->rects.visible.top <= data->rects.window.top) return FALSE;
 
-    context = NtUserSetThreadDpiAwarenessContext(NTUSER_DPI_PER_MONITOR_AWARE_V2);
-    ret = (monitor = NtUserMonitorFromRect(rect, MONITOR_DEFAULTTONEAREST)) && NtUserGetMonitorInfo(monitor, &info);
-    NtUserSetThreadDpiAwarenessContext(context);
-
-    return ret && rect->right - rect->left >= info.rcMonitor.right - info.rcMonitor.left &&
-           rect->bottom - rect->top >= info.rcMonitor.bottom - info.rcMonitor.top;
+    return rect_covers_monitor(&data->rects.window);
 }
 
 

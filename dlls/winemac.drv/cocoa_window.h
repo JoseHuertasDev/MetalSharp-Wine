@@ -107,5 +107,6 @@
     - (void) updateForCursorClipping;
 
     - (void) setRetinaMode:(BOOL)mode;
+    - (BOOL) isPointInStandardWindowButton:(NSPoint)screenPoint;
 
 @end

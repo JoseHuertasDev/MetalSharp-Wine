@@ -2154,6 +2154,9 @@ static void fkeys_apply(void)
                     NSPoint nspoint = [self flippedMouseLocation:NSPointFromCGPoint(pt)];
                     NSRect contentRect = [window contentRectForFrameRect:[window frame]];
                     process = NSMouseInRect(nspoint, contentRect, NO);
+                    if (process && ([window styleMask] & NSWindowStyleMaskFullSizeContentView) &&
+                        [(WineWindow*)window isPointInStandardWindowButton:nspoint])
+                        process = FALSE;
                     if (process && ([window styleMask] & NSWindowStyleMaskResizable) &&
                         (!macdrv_cocoa_fullscreen_available() ||
                          !([window styleMask] & NSWindowStyleMaskFullScreen)))
