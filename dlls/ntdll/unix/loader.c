@@ -631,6 +631,32 @@ static BOOL is_system_helper_program( const char *image_path )
     return FALSE;
 }
 
+static BOOL is_accessory_helper_program( const char *image_path )
+{
+    const char *base, *slash, *bslash;
+    static const char * const helpers[] = {
+        "steamwebhelper", "epicwebhelper", "unrealcefsubprocess", "cefprocess",
+        "qtwebengineprocess", "crashpad_handler", "crashreporter",
+        "steamerrorreporter", "gameoverlayui", "gldriverquery",
+        "vulkandriverquery", "fossilize_replay", NULL
+    };
+
+    if (!image_path || !*image_path) return FALSE;
+
+    slash = strrchr( image_path, '/' );
+    bslash = strrchr( image_path, '\\' );
+    base = (slash && (!bslash || slash > bslash)) ? slash + 1 : (bslash ? bslash + 1 : image_path);
+
+    for (int i = 0; helpers[i]; i++)
+    {
+        size_t len = strlen( helpers[i] );
+        if (!strncasecmp( base, helpers[i], len ) &&
+            (base[len] == 0 || !strcasecmp( base + len, ".exe" )))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static char *extract_app_name( const char *image_path )
 {
     const char *base, *slash, *bslash;
@@ -1086,8 +1112,11 @@ NTSTATUS spawn_wineloader( pid_t *pid, char **argv, int socketfd, const struct p
                            char *winedebug, const posix_spawn_file_actions_t *actions, short flags )
 {
     static char noexec[] = "WINELOADERNOEXEC=1";
+    static char no_dock_on[] = "BLACKWINE_NO_DOCK=1";
+    static char no_dock_off[] = "BLACKWINE_NO_DOCK=0";
     WORD machine = pe_info->machine;
-    char preloader_reserve[64], socket_env[64], *vars[4], **env;
+    char preloader_reserve[64], socket_env[64], *vars[5], **env;
+    BOOL is_accessory = argv[2] && is_accessory_helper_program( argv[2] );
     sigset_t sigdefault;
     int err;
 
@@ -1105,6 +1134,7 @@ NTSTATUS spawn_wineloader( pid_t *pid, char **argv, int socketfd, const struct p
     }
     vars[2] = noexec;
     vars[3] = winedebug;
+    vars[4] = is_accessory ? no_dock_on : no_dock_off;
     if (!(env = spawn_environment( *_NSGetEnviron(), vars, ARRAY_SIZE(vars) ))) return STATUS_NO_MEMORY;
 
     sigemptyset( &sigdefault );
@@ -1120,7 +1150,7 @@ NTSTATUS spawn_wineloader( pid_t *pid, char **argv, int socketfd, const struct p
     if (err)
     {
         char *bundle_loader = NULL;
-        if (argv[2] && !is_system_helper_program( argv[2] ))
+        if (argv[2] && !is_system_helper_program( argv[2] ) && !is_accessory)
         {
             char *child_name = extract_app_name( argv[2] );
             if (child_name)
@@ -3182,7 +3212,10 @@ static void reexec_loader( int argc, char *argv[], char *extra_arg )
         const char *display_name = (env_name && *env_name) ? env_name : NULL;
         char *bundle_loader = NULL;
 
-        if (new_argv[2] && !is_system_helper_program( new_argv[2] ))
+        if (new_argv[2] && is_accessory_helper_program( new_argv[2] ))
+            setenv( "BLACKWINE_NO_DOCK", "1", 1 );
+
+        if (new_argv[2] && !is_system_helper_program( new_argv[2] ) && !is_accessory_helper_program( new_argv[2] ))
         {
             if (!display_name)
                 display_name = extracted = extract_app_name( new_argv[2] );

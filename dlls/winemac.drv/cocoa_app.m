@@ -614,6 +614,14 @@ static void fkeys_apply(void)
 
     - (void) transformProcessToForeground:(BOOL)activateIfTransformed
     {
+        const char* noDock = getenv("BLACKWINE_NO_DOCK");
+        if (noDock && strcmp(noDock, "1") == 0)
+        {
+            if ([NSApp activationPolicy] == NSApplicationActivationPolicyProhibited)
+                [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            return;
+        }
+
         if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular)
         {
             NSMenu* mainMenu;
