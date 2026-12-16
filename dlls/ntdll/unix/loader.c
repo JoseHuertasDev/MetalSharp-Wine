@@ -62,6 +62,7 @@
 # include <ctype.h>
 # include <copyfile.h>
 # include <sys/clonefile.h>
+# include <sys/time.h>
 # include <CoreFoundation/CoreFoundation.h>
 # define LoadResource MacLoadResource
 # define GetCurrentThread MacGetCurrentThread
@@ -767,9 +768,17 @@ static void append_literal( char **buf, size_t *len, size_t *cap, const char *st
     (*buf)[*len] = 0;
 }
 
-static BOOL write_bundle_info_plist( const char *plist_path, const char *display_name,
-                                     const char *exec_name, const char *category, BOOL has_icon )
+static BOOL category_supports_game_mode( const char *category )
 {
+    if (!category || !*category) return TRUE;
+    return strstr( category, "app-category.games" ) != NULL || strstr( category, "-games" ) != NULL;
+}
+
+static BOOL write_bundle_info_plist( const char *plist_path, const char *display_name,
+                                     const char *exec_name, const char *category, BOOL has_icon,
+                                     BOOL *changed )
+{
+    const char *resolved_category = (category && *category) ? category : "public.app-category.games";
     size_t len = 0, cap = 1024;
     char *xml = calloc( 1, cap );
     char *tmp = NULL;
@@ -777,6 +786,7 @@ static BOOL write_bundle_info_plist( const char *plist_path, const char *display
     struct stat st;
     BOOL same = FALSE;
 
+    if (changed) *changed = FALSE;
     if (!xml) return FALSE;
     append_literal( &xml, &len, &cap,
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -792,10 +802,19 @@ static BOOL write_bundle_info_plist( const char *plist_path, const char *display
     append_xml_escaped( &xml, &len, &cap, display_name );
     append_literal( &xml, &len, &cap, "</string>\n    <key>CFBundleInfoDictionaryVersion</key>\n    <string>6.0</string>\n"
         "    <key>CFBundlePackageType</key>\n    <string>APPL</string>\n"
+        "    <key>CFBundleShortVersionString</key>\n    <string>1.0</string>\n"
+        "    <key>CFBundleVersion</key>\n    <string>1</string>\n"
         "    <key>NSPrincipalClass</key>\n    <string>WineApplication</string>\n"
+        "    <key>NSHighResolutionCapable</key>\n    <true/>\n"
         "    <key>LSApplicationCategoryType</key>\n    <string>" );
-    append_xml_escaped( &xml, &len, &cap, (category && *category) ? category : "public.app-category.utilities" );
+    append_xml_escaped( &xml, &len, &cap, resolved_category );
     append_literal( &xml, &len, &cap, "</string>\n    <key>LSUIElement</key>\n    <string>1</string>\n" );
+    if (category_supports_game_mode( resolved_category ))
+    {
+        append_literal( &xml, &len, &cap,
+            "    <key>LSSupportsGameMode</key>\n    <true/>\n"
+            "    <key>GCSupportsGameMode</key>\n    <true/>\n" );
+    }
     if (has_icon)
         append_literal( &xml, &len, &cap, "    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>\n" );
     append_literal( &xml, &len, &cap, "</dict>\n</plist>\n" );
@@ -819,6 +838,7 @@ static BOOL write_bundle_info_plist( const char *plist_path, const char *display
         free( xml );
         return FALSE;
     }
+    if (changed) *changed = TRUE;
     free( tmp );
     free( xml );
     return TRUE;
@@ -877,6 +897,7 @@ static char *create_app_bundle_loader( const char *wineloader_path, const char *
     char *ntdll_target = NULL, *icon_dst = NULL, *exec_path = NULL;
     char *loader_dir = NULL;
     BOOL has_icon = FALSE;
+    BOOL plist_changed = FALSE;
     BOOL ok = FALSE;
 
     if (!wineloader_path || !display_name || !*display_name) return NULL;
@@ -907,11 +928,13 @@ static char *create_app_bundle_loader( const char *wineloader_path, const char *
     else
         has_icon = !access( icon_dst, R_OK );
 
-    if (!write_bundle_info_plist( plist, display_name, slug, category, has_icon ))
+    if (!write_bundle_info_plist( plist, display_name, slug, category, has_icon, &plist_changed ))
         goto done;
     if (!sync_symlink( ntdll_target, ntdll ))
         goto done;
     ok = copy_loader_into_bundle( wineloader_path, exec_path );
+    if (ok && plist_changed)
+        utimes( bundle, NULL );
 
 done:
     free( cache_dir );
@@ -1102,7 +1125,10 @@ NTSTATUS spawn_wineloader( pid_t *pid, char **argv, int socketfd, const struct p
             char *child_name = extract_app_name( argv[2] );
             if (child_name)
             {
-                bundle_loader = create_app_bundle_loader( wineloader, child_name, NULL, NULL );
+                const char *child_cat = getenv( "BLACKWINE_CHILD_CATEGORY" );
+                bundle_loader = create_app_bundle_loader( wineloader, child_name,
+                                                          (child_cat && *child_cat) ? child_cat : "public.app-category.games",
+                                                          NULL );
                 free( child_name );
             }
         }
