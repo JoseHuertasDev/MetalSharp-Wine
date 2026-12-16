@@ -618,7 +618,7 @@ static inline BOOL stage_manager_enabled(void)
 
         CALayerHost* host = [CALayerHost layer];
         [host setContextId:contextId];
-        host.magnificationFilter = kCAFilterNearest;
+        host.magnificationFilter = kCAFilterLinear;
         host.contentsScale = retina_on ? 2.0 : 1.0;
         host.frame = self.layer.bounds;
         host.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
@@ -646,7 +646,7 @@ static inline BOOL stage_manager_enabled(void)
             host.anchorPoint = CGPointZero;
             host.masksToBounds = YES;
             host.zPosition = 1;
-            host.magnificationFilter = kCAFilterNearest;
+            host.magnificationFilter = kCAFilterLinear;
             host.contentsScale = retina_on ? 2.0 : 1.0;
             [self.layer addSublayer:host];
             [_caLayerHosts setObject:host forKey:@(contextId)];
@@ -668,8 +668,8 @@ static inline BOOL stage_manager_enabled(void)
     - (void) setLayerRetinaProperties:(BOOL)mode
     {
         [self layer].contentsScale = mode ? 2.0 : 1.0;
-        [self layer].minificationFilter = mode ? kCAFilterLinear : kCAFilterNearest;
-        [self layer].magnificationFilter = mode ? kCAFilterLinear : kCAFilterNearest;
+        [self layer].minificationFilter = kCAFilterLinear;
+        [self layer].magnificationFilter = kCAFilterLinear;
     }
 
     - (void) setRetinaMode:(BOOL)mode
@@ -922,7 +922,7 @@ static inline BOOL stage_manager_enabled(void)
         CAMetalLayer *layer = macdrv_d3dmetal_used ? [WineMetalLayer layer] : [CAMetalLayer layer];
         layer.device = _device;
         layer.framebufferOnly = YES;
-        layer.magnificationFilter = kCAFilterNearest;
+        layer.magnificationFilter = kCAFilterLinear;
         layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
         layer.contentsScale = retina_on ? 2.0 : 1.0;
         return layer;
@@ -3933,7 +3933,7 @@ void macdrv_view_release_metal_view(WineMetalView *view)
 
     offscreen_layer.device = (id<MTLDevice>)device;
     offscreen_layer.framebufferOnly = YES;
-    offscreen_layer.magnificationFilter = kCAFilterNearest;
+    offscreen_layer.magnificationFilter = kCAFilterLinear;
     offscreen_layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
     offscreen_layer.contentsScale = retina_on ? 2.0 : 1.0;
     [offscreen_layer setBounds:cgrect_mac_from_win(bounds)];
@@ -4046,7 +4046,7 @@ WineRemoteChild *macdrv_create_remote_child(unsigned int *context_id)
         child->layer = [[CALayer alloc] init];
         child->layer.anchorPoint = CGPointZero;
         child->layer.position = CGPointZero;
-        child->layer.magnificationFilter = kCAFilterNearest;
+        child->layer.magnificationFilter = kCAFilterLinear;
         child->layer.contentsScale = retina_on ? 2.0 : 1.0;
         child->context = [[CAContext contextWithCGSConnection:CGSMainConnectionID()
                                                       options:[NSDictionary dictionary]] retain];

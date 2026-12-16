@@ -181,7 +181,7 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
                     colorspace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
                     image = CGImageCreate(width, height, 8, 32, width * 4, colorspace,
                                           kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little, provider, NULL,
-                                          retina_on, kCGRenderingIntentDefault);
+                                          true, kCGRenderingIntentDefault);
                     CGColorSpaceRelease(colorspace);
                     CGDataProviderRelease(provider);
                     if (image)
