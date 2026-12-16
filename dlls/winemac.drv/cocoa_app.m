@@ -46,9 +46,16 @@ static NSString* const NSWindowDidEndDraggingNotification = @"NSWindowDidEndDrag
 
 // Internal distributed notification to handle cooperative app activation in Sonoma.
 static NSString* const WineAppWillActivateNotification = @"WineAppWillActivateNotification";
+static NSString* const WineHostAppDidActivateNotification = @"WineHostAppDidActivateNotification";
 static NSString* const WineActivatingAppPIDKey = @"ActivatingAppPID";
 static NSString* const WineActivatingAppPrefixKey = @"ActivatingAppPrefix";
 static NSString* const WineActivatingAppConfigDirKey = @"ActivatingAppConfigDir";
+
+static BOOL is_no_dock_accessory_process(void)
+{
+    const char* noDock = getenv("BLACKWINE_NO_DOCK");
+    return noDock && strcmp(noDock, "1") == 0;
+}
 
 
 #if !defined(MAC_OS_VERSION_14_0) || MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_VERSION_14_0
@@ -614,8 +621,7 @@ static void fkeys_apply(void)
 
     - (void) transformProcessToForeground:(BOOL)activateIfTransformed
     {
-        const char* noDock = getenv("BLACKWINE_NO_DOCK");
-        if (noDock && strcmp(noDock, "1") == 0)
+        if (is_no_dock_accessory_process())
         {
             if ([NSApp activationPolicy] == NSApplicationActivationPolicyProhibited)
                 [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -2664,13 +2670,123 @@ static void fkeys_apply(void)
                       object:nil
           suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
         }
+
+        [dnc addObserver:self
+                selector:@selector(wineHostAppDidActivate:)
+                    name:WineHostAppDidActivateNotification
+                  object:nil
+      suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+    }
+
+    - (NSDictionary *) wineActivationUserInfo
+    {
+        NSProcessInfo *processInfo = [NSProcessInfo processInfo];
+        NSString *configDir = processInfo.environment[@"WINECONFIGDIR"];
+        NSString *prefix = processInfo.environment[@"WINEPREFIX"];
+        return @{
+            WineActivatingAppPIDKey: @(processInfo.processIdentifier),
+            WineActivatingAppPrefixKey: prefix ? prefix : @"",
+            WineActivatingAppConfigDirKey: configDir ? configDir : @""
+        };
+    }
+
+    - (NSRunningApplication *) matchingOtherWineAppForUserInfo:(NSDictionary *)userInfo
+    {
+        NSProcessInfo *ourProcess = [NSProcessInfo processInfo];
+        pid_t otherPID = [userInfo[WineActivatingAppPIDKey] integerValue];
+        NSString *ourConfigDir, *otherConfigDir, *ourPrefix, *otherPrefix;
+        NSRunningApplication *otherApp;
+
+        if (otherPID == ourProcess.processIdentifier) return nil;
+
+        otherApp = [NSRunningApplication runningApplicationWithProcessIdentifier:otherPID];
+        if (!otherApp) return nil;
+
+        ourConfigDir = ourProcess.environment[@"WINECONFIGDIR"];
+        otherConfigDir = userInfo[WineActivatingAppConfigDirKey];
+        if (ourConfigDir.length && otherConfigDir.length &&
+            ![ourConfigDir isEqualToString:otherConfigDir])
+        {
+            return nil;
+        }
+
+        ourPrefix = ourProcess.environment[@"WINEPREFIX"];
+        otherPrefix = userInfo[WineActivatingAppPrefixKey];
+        if (ourPrefix.length && otherPrefix.length &&
+            ![ourPrefix isEqualToString:otherPrefix])
+        {
+            return nil;
+        }
+
+        return otherApp;
+    }
+
+    - (void) notifyAccessoryHelpersToActivate
+    {
+        if (is_no_dock_accessory_process()) return;
+        if ([self isAnyWineWindowVisible]) return;
+
+        [[NSDistributedNotificationCenter defaultCenter]
+            postNotificationName:WineHostAppDidActivateNotification
+                          object:nil
+                        userInfo:[self wineActivationUserInfo]
+              deliverImmediately:YES];
+    }
+
+    - (void) wineHostAppDidActivate:(NSNotification *)note
+    {
+        NSRunningApplication *hostApp;
+        WineWindow *targetWindow = nil;
+        WineWindow *front;
+
+        if (!is_no_dock_accessory_process()) return;
+
+        if (![NSThread isMainThread])
+        {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self wineHostAppDidActivate:note]; });
+            return;
+        }
+
+        hostApp = [self matchingOtherWineAppForUserInfo:note.userInfo];
+        if (!hostApp) return;
+
+        for (WineWindow *w in [NSApp windows])
+        {
+            if ([w isKindOfClass:[WineWindow class]] &&
+                ([w wouldBeVisible] || [w isMiniaturized]) &&
+                [w presentsVisibleContent])
+            {
+                targetWindow = w;
+                break;
+            }
+        }
+        if (!targetWindow) return;
+
+        if ([NSApp isHidden])
+            [NSApp unhide:nil];
+        [self unminimizeWindowIfNoneVisible];
+
+        front = [self frontWineWindow];
+        if (!front || ![front presentsVisibleContent])
+            front = targetWindow;
+
+        [self tryToActivateIgnoringOtherApps:YES];
+
+        if ([front isVisible])
+        {
+            [front orderBelow:nil orAbove:nil activate:YES];
+            if (!front.preventsAppActivation)
+            {
+                [front orderFrontRegardless];
+                [front makeFocused:YES];
+            }
+        }
+        else
+            [self adjustWindowLevels:YES];
     }
 
     - (void) otherWineAppWillActivate:(NSNotification *)note
     {
-        NSProcessInfo *ourProcess;
-        pid_t otherPID;
-        NSString *ourConfigDir, *otherConfigDir, *ourPrefix, *otherPrefix;
         NSRunningApplication *otherApp;
 
         TRACE("\n");
@@ -2679,28 +2795,8 @@ static void fkeys_apply(void)
         if (![NSApp isActive]) return;
 
         /* Ignore requests from ourself, dead processes, and other prefixes. */
-        ourProcess = [NSProcessInfo processInfo];
-        otherPID = [note.userInfo[WineActivatingAppPIDKey] integerValue];
-        if (otherPID == ourProcess.processIdentifier) return;
-
-        otherApp = [NSRunningApplication runningApplicationWithProcessIdentifier:otherPID];
+        otherApp = [self matchingOtherWineAppForUserInfo:note.userInfo];
         if (!otherApp) return;
-
-        ourConfigDir = ourProcess.environment[@"WINECONFIGDIR"];
-        otherConfigDir = note.userInfo[WineActivatingAppConfigDirKey];
-        if (ourConfigDir.length && otherConfigDir.length &&
-            ![ourConfigDir isEqualToString:otherConfigDir])
-        {
-            return;
-        }
-
-        ourPrefix = ourProcess.environment[@"WINEPREFIX"];
-        otherPrefix = note.userInfo[WineActivatingAppPrefixKey];
-        if (ourPrefix.length && otherPrefix.length &&
-            ![ourPrefix isEqualToString:otherPrefix])
-        {
-            return;
-        }
 
         /* There's a race condition here. The requesting app sends out
            WineAppWillActivateNotification and then activates itself, but since
@@ -2718,10 +2814,6 @@ static void fkeys_apply(void)
 
     - (void) tryToActivateIgnoringOtherApps:(BOOL)ignore
     {
-        NSProcessInfo *processInfo;
-        NSString *configDir, *prefix;
-        NSDictionary *userInfo;
-
         if ([NSApp isActive]) return;  /* Nothing to do. */
 
         if (!ignore ||
@@ -2734,19 +2826,10 @@ static void fkeys_apply(void)
         }
 
         /* Ask other Wine apps to yield activation to us. */
-        processInfo = [NSProcessInfo processInfo];
-        configDir = processInfo.environment[@"WINECONFIGDIR"];
-        prefix = processInfo.environment[@"WINEPREFIX"];
-        userInfo = @{
-            WineActivatingAppPIDKey: @(processInfo.processIdentifier),
-            WineActivatingAppPrefixKey: prefix ? prefix : @"",
-            WineActivatingAppConfigDirKey: configDir ? configDir : @""
-        };
-
         [[NSDistributedNotificationCenter defaultCenter]
             postNotificationName:WineAppWillActivateNotification
                           object:nil
-                        userInfo:userInfo
+                        userInfo:[self wineActivationUserInfo]
               deliverImmediately:YES];
 
         /* This is racy. See the note in otherWineAppWillActivate:. */
@@ -2955,6 +3038,7 @@ static void fkeys_apply(void)
         if (beenActive)
             [self unminimizeWindowIfNoneVisible];
         beenActive = TRUE;
+        [self notifyAccessoryHelpersToActivate];
 
         // If a Wine process terminates abruptly while it has the display captured
         // and switched to a different resolution, Mac OS X will uncapture the
@@ -3013,6 +3097,7 @@ static void fkeys_apply(void)
         // don't count as "visible windows" for this purpose.
         TRACE("\n");
         [self unminimizeWindowIfNoneVisible];
+        [self notifyAccessoryHelpersToActivate];
         return YES;
     }
 
