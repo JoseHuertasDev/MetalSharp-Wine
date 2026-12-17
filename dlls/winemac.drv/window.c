@@ -139,8 +139,8 @@ static struct macdrv_window_features get_cocoa_window_features(struct macdrv_win
     {
         /* Apps using WM_NCCALCSIZE for custom titlebars keep WS_CAPTION + system window
          * controls while collapsing the Win32 non-client frame; give them a transparent
-         * Cocoa titlebar (FullSizeContentView) so close/minimize/zoom and resize work
-         * natively without shifting the client area or breaking borderless fullscreen games. */
+         * Cocoa titlebar (FullSizeContentView) with hidden traffic lights so native shadow,
+         * resize, and fullscreen work without overlapping or duplicating the app's custom buttons. */
         if (!IsRectEmpty(&data->rects.window) && !data->shaped && !data->fullscreen &&
             (style & WS_CAPTION) == WS_CAPTION &&
             (style & (WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) &&

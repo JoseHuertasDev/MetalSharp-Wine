@@ -972,8 +972,6 @@ static inline BOOL stage_manager_enabled(void)
         [window setHidesOnDeactivate:NO];
         [window setReleasedWhenClosed:NO];
 
-        [window setTitlebarAppearsTransparent:wf->transparent_titlebar];
-        [window setTitleVisibility:(wf->transparent_titlebar ? NSWindowTitleHidden : NSWindowTitleVisible)];
         [window disableCursorRects];
         [window setShowsResizeIndicator:NO];
         [window setHasShadow:wf->shadow];
@@ -986,6 +984,8 @@ static inline BOOL stage_manager_enabled(void)
         window->savedContentMinSize = NSZeroSize;
         window->savedContentMaxSize = NSMakeSize(FLT_MAX, FLT_MAX);
         window->resizable = wf->resizable;
+        window->transparentTitlebar = wf->transparent_titlebar;
+        [window updateTransparentTitlebarAppearance];
 
         [window registerForDraggedTypes:@[@"public.data" /* UTTypeData */, @"public.content" /* UTTypeContent */]];
 
@@ -1055,6 +1055,29 @@ static inline BOOL stage_manager_enabled(void)
             return YES;
     }
 
+    - (void) updateTransparentTitlebarAppearance
+    {
+        static const NSWindowButton buttons[] = {
+            NSWindowCloseButton,
+            NSWindowMiniaturizeButton,
+            NSWindowZoomButton,
+        };
+        BOOL inFullScreen = ([self styleMask] & NSWindowStyleMaskFullScreen) != 0;
+        BOOL hideButtons = transparentTitlebar && !inFullScreen;
+
+        [self setTitlebarAppearsTransparent:transparentTitlebar];
+        [self setTitleVisibility:(transparentTitlebar ? NSWindowTitleHidden : NSWindowTitleVisible)];
+        if ([self respondsToSelector:@selector(setTitlebarSeparatorStyle:)])
+            [self setTitlebarSeparatorStyle:(transparentTitlebar ? NSTitlebarSeparatorStyleNone : NSTitlebarSeparatorStyleAutomatic)];
+
+        for (int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
+        {
+            NSButton* button = [self standardWindowButton:buttons[i]];
+            if (button)
+                [button setHidden:hideButtons];
+        }
+    }
+
     - (void) adjustFeaturesForState
     {
         NSUInteger style = [self styleMask];
@@ -1082,6 +1105,8 @@ static inline BOOL stage_manager_enabled(void)
 
         if (allow_immovable_windows || cursor_clipping_locks_windows)
             [self setMovable:[self allowsMovingWithMaximized:maximized]];
+
+        [self updateTransparentTitlebarAppearance];
     }
 
     - (void) adjustFullScreenBehavior:(NSWindowCollectionBehavior)behavior
@@ -1116,7 +1141,6 @@ static inline BOOL stage_manager_enabled(void)
             NSWindowCloseButton,
             NSWindowMiniaturizeButton,
             NSWindowZoomButton,
-            NSWindowFullScreenButton,
         };
         NSPoint winPt = [self convertRectFromScreen:NSMakeRect(screenPoint.x, screenPoint.y, 0, 0)].origin;
         for (int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
@@ -1179,8 +1203,7 @@ static inline BOOL stage_manager_enabled(void)
         }
 
         resizable = wf->resizable;
-        [self setTitlebarAppearsTransparent:wf->transparent_titlebar];
-        [self setTitleVisibility:(wf->transparent_titlebar ? NSWindowTitleHidden : NSWindowTitleVisible)];
+        transparentTitlebar = wf->transparent_titlebar;
         [self adjustFeaturesForState];
         [self setHasShadow:wf->shadow];
     }
@@ -2501,7 +2524,8 @@ static inline BOOL stage_manager_enabled(void)
                     for (i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
                     {
                         NSButton* button = [self standardWindowButton:buttons[i]];
-                        if ([button hitTest:[button.superview convertPoint:event.locationInWindow fromView:nil]])
+                        if (button && ![button isHidden] &&
+                            [button hitTest:[button.superview convertPoint:event.locationInWindow fromView:nil]])
                         {
                             hitButton = YES;
                             break;
@@ -2897,6 +2921,7 @@ static inline BOOL stage_manager_enabled(void)
         enteringFullScreen = FALSE;
         enteredFullScreenTime = [[NSProcessInfo processInfo] systemUptime];
         macdrv_cocoa_fullscreen_transition(self, YES, YES, NO);
+        [self updateTransparentTitlebarAppearance];
         /* Native activation can reset clipping without changing Win32 geometry. */
         if (macdrv_cocoa_fullscreen_managed(self))
             [self postWindowFrameChanged:self.frame fullscreen:TRUE resizing:FALSE skipSizeMove:TRUE];
@@ -2912,6 +2937,7 @@ static inline BOOL stage_manager_enabled(void)
         [self setFrameAndWineFrame:nonFullscreenFrame];
         [self windowDidResize:nil];
         macdrv_cocoa_fullscreen_transition(self, NO, YES, NO);
+        [self updateTransparentTitlebarAppearance];
         if (pendingOrderOut)
             [self doOrderOut];
     }
@@ -2933,6 +2959,7 @@ static inline BOOL stage_manager_enabled(void)
 
         exitingFullScreen = FALSE;
         macdrv_cocoa_fullscreen_transition(self, NO, YES, YES);
+        [self updateTransparentTitlebarAppearance];
         [self windowDidResize:nil];
         if (pendingOrderOut)
             [self doOrderOut];

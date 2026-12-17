@@ -2128,7 +2128,7 @@ static void fkeys_apply(void)
                  windowButton++)
             {
                 NSButton* button = [window standardWindowButton:windowButton];
-                if (button)
+                if (button && ![button isHidden])
                 {
                     NSPoint point = [button convertPoint:[theEvent locationInWindow] fromView:nil];
                     if ([button mouse:point inRect:[button bounds]])

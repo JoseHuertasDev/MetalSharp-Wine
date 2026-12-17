@@ -78,6 +78,7 @@
     BOOL ignore_windowDeminiaturize;
     BOOL ignore_windowResize;
     BOOL fakingClose;
+    BOOL transparentTitlebar;
 
     CAShapeLayer* contentViewMaskLayer;
 }
