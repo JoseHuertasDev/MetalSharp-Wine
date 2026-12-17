@@ -333,7 +333,29 @@ static std::optional<uint64_t> TryMapImage(FEX::Windows::InvalidationTracker& In
       return std::nullopt;
     }
 
-    if (!RelocateMappedImage(reinterpret_cast<HMODULE>(Mapping))) {
+    const auto Module = reinterpret_cast<HMODULE>(Mapping);
+    auto* Nt = reinterpret_cast<FEX::Windows::ArchImageNtHeaders*>(RtlImageNtHeader(Module));
+    if (!Nt) {
+      LogMan::Msg::EFmt("Invalid PE header for image: {}", Info.Filename);
+      UnmapViewOfFile(Mapping);
+      return std::nullopt;
+    }
+
+    if (FEX::Windows::IsCHPEOrARM64Image(Module, Nt)) {
+      LogMan::Msg::IFmt("Skipping hybrid ARM64/CHPE image for AOT cache: {}", Info.Filename);
+      UnmapViewOfFile(Mapping);
+      return std::nullopt;
+    }
+
+    const auto DiskId = FEX::Windows::ComputeCodeMapId(FEX::Windows::BaseName(Info.Filename), Nt->FileHeader.TimeDateStamp,
+                                                       Nt->OptionalHeader.SizeOfImage);
+    if (DiskId != ID) {
+      LogMan::Msg::EFmt("Image mismatch on disk for {} (expected {:016x}, got {:016x}) — skipping AOT cache", Info.Filename, ID, DiskId);
+      UnmapViewOfFile(Mapping);
+      return std::nullopt;
+    }
+
+    if (!RelocateMappedImage(Module)) {
       LogMan::Msg::EFmt("Failed to apply image relocations");
       UnmapViewOfFile(Mapping);
       return std::nullopt;

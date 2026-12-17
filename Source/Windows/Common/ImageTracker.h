@@ -32,6 +32,7 @@ using ArchImageLoadConfigDirectory = _IMAGE_LOAD_CONFIG_DIRECTORY32;
 #endif
 
 FEXCore::CodeMapFileId ComputeCodeMapId(std::string_view FileName, uint32_t TimeDateStamp, uint32_t SizeOfImage);
+bool IsCHPEOrARM64Image(HMODULE Module, ArchImageNtHeaders* Nt);
 
 /**
  * @brief Tracks mapped PE code images and handles their volatile metadata
@@ -50,9 +51,10 @@ private:
   struct MappedImageInfo {
     FEXCore::ExecutableFileInfo Info;
     FEXCore::ExecutableFileSectionInfo SectionInfo;
+    bool IsHybridCHPE {false};
 
     MappedImageInfo(std::string_view Path, uint64_t Address, ArchImageNtHeaders* Nt,
-                    fextl::robin_map<uint32_t, FEXCore::GuestRelocationType> Relocations);
+                    fextl::robin_map<uint32_t, FEXCore::GuestRelocationType> Relocations, bool IsHybridCHPE);
   };
 
   struct AOTImageInfo {
