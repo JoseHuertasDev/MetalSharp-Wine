@@ -328,6 +328,7 @@ void macdrv_cocoa_fullscreen_reconcile(NSWindow *window)
     state->suspended = FALSE;
     state->managed = TRUE;
     state->transitioning = TRUE;
+    [[WineApplicationController sharedController] adjustWindowLevels];
     [window setStyleMask:window.styleMask | NSWindowStyleMaskResizable];
     [window setCollectionBehavior:(window.collectionBehavior & ~NSWindowCollectionBehaviorFullScreenAuxiliary) |
                                  NSWindowCollectionBehaviorFullScreenPrimary];
