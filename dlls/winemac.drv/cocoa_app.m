@@ -57,6 +57,59 @@ static BOOL is_no_dock_accessory_process(void)
     return noDock && strcmp(noDock, "1") == 0;
 }
 
+static BOOL is_host_dock_managed(void)
+{
+    const char* hostDock = getenv("BLACKWINE_HOST_DOCK");
+    return hostDock && strcmp(hostDock, "1") == 0;
+}
+
+static CGImageRef create_rounded_macos_icon(CGImageRef src, size_t size)
+{
+    CGColorSpaceRef cs;
+    CGContextRef ctx;
+    CGRect rect;
+    CGPathRef path;
+    CGFloat inset, radius, w, h, scale, drawW, drawH;
+    CGRect drawRect;
+    CGImageRef out;
+
+    if (!src || size == 0) return NULL;
+    cs = CGColorSpaceCreateDeviceRGB();
+    if (!cs) return NULL;
+    ctx = CGBitmapContextCreate(NULL, size, size, 8, 0, cs, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NULL;
+
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    inset = (CGFloat)size * 0.095;
+    rect = CGRectMake(inset, inset, (CGFloat)size - inset * 2.0, (CGFloat)size - inset * 2.0);
+    radius = rect.size.width * 0.225;
+    path = CGPathCreateWithRoundedRect(rect, radius, radius, NULL);
+
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, path);
+    CGContextClip(ctx);
+
+    w = (CGFloat)CGImageGetWidth(src);
+    h = (CGFloat)CGImageGetHeight(src);
+    scale = MAX(rect.size.width / MAX(w, 1.0), rect.size.height / MAX(h, 1.0));
+    drawW = w * scale;
+    drawH = h * scale;
+    drawRect = CGRectMake(CGRectGetMidX(rect) - drawW * 0.5, CGRectGetMidY(rect) - drawH * 0.5, drawW, drawH);
+    CGContextDrawImage(ctx, drawRect, src);
+    CGContextRestoreGState(ctx);
+
+    CGContextAddPath(ctx, path);
+    CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.15);
+    CGContextSetLineWidth(ctx, MAX(1.0, (CGFloat)size * 0.008));
+    CGContextStrokePath(ctx);
+    CGPathRelease(path);
+
+    out = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return out;
+}
+
 
 #if !defined(MAC_OS_VERSION_14_0) || MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_VERSION_14_0
 @interface NSApplication (CooperativeActivationSelectorsForOldSDKs)
@@ -619,12 +672,90 @@ static void fkeys_apply(void)
         [super dealloc];
     }
 
+    - (void) setupApplicationMenu
+    {
+        NSMenu* mainMenu;
+        NSMenu* submenu;
+        NSString* bundleName = nil;
+        NSString* title;
+        NSMenuItem* item;
+        const char* envName = getenv("BLACKWINE_APP_NAME");
+
+        if (envName && *envName)
+            bundleName = [NSString stringWithUTF8String:envName];
+        if (![bundleName length])
+            bundleName = [[NSBundle mainBundle] objectForInfoDictionaryKey:(NSString*)kCFBundleNameKey];
+
+        mainMenu = [[[NSMenu alloc] init] autorelease];
+
+        // Application menu
+        NSString* appMenuTitle = [bundleName length] ? bundleName : WineLocalizedString(STRING_MENU_WINE);
+        submenu = [[[NSMenu alloc] initWithTitle:appMenuTitle] autorelease];
+
+        if ([bundleName length])
+            title = [NSString stringWithFormat:WineLocalizedString(STRING_MENU_ITEM_HIDE_APPNAME), bundleName];
+        else
+            title = WineLocalizedString(STRING_MENU_ITEM_HIDE);
+        item = [submenu addItemWithTitle:title action:@selector(hide:) keyEquivalent:@""];
+
+        item = [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_HIDE_OTHERS)
+                                  action:@selector(hideOtherApplications:)
+                           keyEquivalent:@"h"];
+        [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
+
+        item = [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_SHOW_ALL)
+                                  action:@selector(unhideAllApplications:)
+                           keyEquivalent:@""];
+
+        [submenu addItem:[NSMenuItem separatorItem]];
+
+        if ([bundleName length])
+            title = [NSString stringWithFormat:WineLocalizedString(STRING_MENU_ITEM_QUIT_APPNAME), bundleName];
+        else
+            title = WineLocalizedString(STRING_MENU_ITEM_QUIT);
+        item = [submenu addItemWithTitle:title action:@selector(terminate:) keyEquivalent:@"q"];
+        [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
+        item = [[[NSMenuItem alloc] init] autorelease];
+        [item setTitle:appMenuTitle];
+        [item setSubmenu:submenu];
+        [mainMenu addItem:item];
+
+        // Window menu
+        submenu = [[[NSMenu alloc] initWithTitle:WineLocalizedString(STRING_MENU_WINDOW)] autorelease];
+        [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_MINIMIZE)
+                           action:@selector(performMiniaturize:)
+                    keyEquivalent:@""];
+        [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_ZOOM)
+                           action:@selector(performZoom:)
+                    keyEquivalent:@""];
+        item = [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_ENTER_FULL_SCREEN)
+                                  action:@selector(toggleFullScreen:)
+                           keyEquivalent:@"f"];
+        [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand |
+                                           NSEventModifierFlagOption |
+                                           NSEventModifierFlagControl];
+        [submenu addItem:[NSMenuItem separatorItem]];
+        [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_BRING_ALL_TO_FRONT)
+                           action:@selector(arrangeInFront:)
+                    keyEquivalent:@""];
+        item = [[[NSMenuItem alloc] init] autorelease];
+        [item setTitle:WineLocalizedString(STRING_MENU_WINDOW)];
+        [item setSubmenu:submenu];
+        [mainMenu addItem:item];
+
+        [NSApp setMainMenu:mainMenu];
+        [NSApp setWindowsMenu:submenu];
+    }
+
     - (void) transformProcessToForeground:(BOOL)activateIfTransformed
     {
         if (is_no_dock_accessory_process())
         {
-            if ([NSApp activationPolicy] == NSApplicationActivationPolicyProhibited)
+            BOOL wasProhibited = ([NSApp activationPolicy] == NSApplicationActivationPolicyProhibited);
+            if (wasProhibited)
                 [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            if (wasProhibited && is_host_dock_managed())
+                [self setupApplicationMenu];
             if (activateIfTransformed)
                 [self tryToActivateIgnoringOtherApps:YES];
             if (!enable_app_nap && !accessoryAppNapDisabled)
@@ -638,12 +769,6 @@ static void fkeys_apply(void)
 
         if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular)
         {
-            NSMenu* mainMenu;
-            NSMenu* submenu;
-            NSString* bundleName;
-            NSString* title;
-            NSMenuItem* item;
-
             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 
             if (activateIfTransformed)
@@ -655,73 +780,7 @@ static void fkeys_apply(void)
                                                                 reason:@"Running Windows program"] retain]; // intentional leak
             }
 
-            mainMenu = [[[NSMenu alloc] init] autorelease];
-
-            // Application menu
-            bundleName = [[NSBundle mainBundle] objectForInfoDictionaryKey:(NSString*)kCFBundleNameKey];
-            if (![bundleName length])
-            {
-                const char* envName = getenv("BLACKWINE_APP_NAME");
-                if (envName && *envName)
-                    bundleName = [NSString stringWithUTF8String:envName];
-            }
-            NSString* appMenuTitle = [bundleName length] ? bundleName : WineLocalizedString(STRING_MENU_WINE);
-            submenu = [[[NSMenu alloc] initWithTitle:appMenuTitle] autorelease];
-
-            if ([bundleName length])
-                title = [NSString stringWithFormat:WineLocalizedString(STRING_MENU_ITEM_HIDE_APPNAME), bundleName];
-            else
-                title = WineLocalizedString(STRING_MENU_ITEM_HIDE);
-            item = [submenu addItemWithTitle:title action:@selector(hide:) keyEquivalent:@""];
-
-            item = [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_HIDE_OTHERS)
-                                      action:@selector(hideOtherApplications:)
-                               keyEquivalent:@"h"];
-            [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
-
-            item = [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_SHOW_ALL)
-                                      action:@selector(unhideAllApplications:)
-                               keyEquivalent:@""];
-
-            [submenu addItem:[NSMenuItem separatorItem]];
-
-            if ([bundleName length])
-                title = [NSString stringWithFormat:WineLocalizedString(STRING_MENU_ITEM_QUIT_APPNAME), bundleName];
-            else
-                title = WineLocalizedString(STRING_MENU_ITEM_QUIT);
-            item = [submenu addItemWithTitle:title action:@selector(terminate:) keyEquivalent:@"q"];
-            [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
-            item = [[[NSMenuItem alloc] init] autorelease];
-            [item setTitle:appMenuTitle];
-            [item setSubmenu:submenu];
-            [mainMenu addItem:item];
-
-            // Window menu
-            submenu = [[[NSMenu alloc] initWithTitle:WineLocalizedString(STRING_MENU_WINDOW)] autorelease];
-            [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_MINIMIZE)
-                               action:@selector(performMiniaturize:)
-                        keyEquivalent:@""];
-            [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_ZOOM)
-                               action:@selector(performZoom:)
-                        keyEquivalent:@""];
-            item = [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_ENTER_FULL_SCREEN)
-                                      action:@selector(toggleFullScreen:)
-                               keyEquivalent:@"f"];
-            [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand |
-                                               NSEventModifierFlagOption |
-                                               NSEventModifierFlagControl];
-            [submenu addItem:[NSMenuItem separatorItem]];
-            [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_BRING_ALL_TO_FRONT)
-                               action:@selector(arrangeInFront:)
-                        keyEquivalent:@""];
-            item = [[[NSMenuItem alloc] init] autorelease];
-            [item setTitle:WineLocalizedString(STRING_MENU_WINDOW)];
-            [item setSubmenu:submenu];
-            [mainMenu addItem:item];
-
-            [NSApp setMainMenu:mainMenu];
-            [NSApp setWindowsMenu:submenu];
-
+            [self setupApplicationMenu];
             [NSApp setApplicationIconImage:self.applicationIcon];
         }
     }
@@ -1485,8 +1544,16 @@ static void fkeys_apply(void)
     - (void) setApplicationIconFromCGImageArray:(NSArray*)images
     {
         NSImage* nsimage = nil;
+        const char* envIcon = getenv("BLACKWINE_APP_ICON");
 
-        if ([images count])
+        if (envIcon && *envIcon)
+        {
+            NSString* iconPath = [NSString stringWithUTF8String:envIcon];
+            if (iconPath.length)
+                nsimage = [[[NSImage alloc] initWithContentsOfFile:iconPath] autorelease];
+        }
+
+        if (!nsimage && [images count])
         {
             NSSize bestSize = NSZeroSize;
             id image;
@@ -1496,7 +1563,10 @@ static void fkeys_apply(void)
             for (image in images)
             {
                 CGImageRef cgimage = (CGImageRef)image;
-                NSBitmapImageRep* imageRep = [[NSBitmapImageRep alloc] initWithCGImage:cgimage];
+                size_t dim = MAX((size_t)256, MAX(CGImageGetWidth(cgimage), CGImageGetHeight(cgimage)));
+                CGImageRef rounded = create_rounded_macos_icon(cgimage, MIN(dim, (size_t)512));
+                NSBitmapImageRep* imageRep = [[NSBitmapImageRep alloc] initWithCGImage:(rounded ? rounded : cgimage)];
+                if (rounded) CGImageRelease(rounded);
                 if (imageRep)
                 {
                     NSSize size = [imageRep size];
@@ -1527,6 +1597,8 @@ static void fkeys_apply(void)
             NSRunningApplication* thisApp = [NSRunningApplication currentApplication];
             NSRunningApplication* app;
             NSRunningApplication* otherValidApp = nil;
+            const char* hostPidStr = getenv("BLACKWINE_HOST_PID");
+            pid_t hostPid = (hostPidStr && *hostPidStr) ? (pid_t)atoi(hostPidStr) : 0;
 
             if ([originalDisplayModes count] || displaysCapturedForFullscreen)
             {
@@ -1547,6 +1619,7 @@ static void fkeys_apply(void)
             for (app in [[NSWorkspace sharedWorkspace] runningApplications])
             {
                 if (![app isEqual:thisApp] && !app.terminated &&
+                    app.processIdentifier != hostPid &&
                     app.activationPolicy == NSApplicationActivationPolicyRegular)
                 {
                     if (!app.hidden)

@@ -1145,7 +1145,9 @@ NTSTATUS spawn_wineloader( pid_t *pid, char **argv, int socketfd, const struct p
     static char no_dock_off[] = "BLACKWINE_NO_DOCK=0";
     WORD machine = pe_info->machine;
     char preloader_reserve[64], socket_env[64], *vars[5], **env;
-    BOOL is_accessory = argv[2] && is_accessory_helper_program( argv[2] );
+    const char *host_dock = getenv( "BLACKWINE_HOST_DOCK" );
+    BOOL host_manages_dock = host_dock && strcmp( host_dock, "1" ) == 0;
+    BOOL is_accessory = host_manages_dock || (argv[2] && is_accessory_helper_program( argv[2] ));
     sigset_t sigdefault;
     int err;
 
