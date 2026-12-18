@@ -589,14 +589,20 @@ void WINAPI RtlReleaseSRWLockExclusive( RTL_SRWLOCK *lock )
 {
     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
     union { struct srw_lock s; LONG l; } old, new;
+    static LONG unowned_err_count;
 
     do
     {
         old.s = *u.s;
+        if (!(old.s.exclusive_waiters & 1))
+        {
+            if (InterlockedIncrement( &unowned_err_count ) <= 8)
+                ERR("Lock %p is not owned exclusive!\n", lock);
+            else
+                WARN("Lock %p is not owned exclusive!\n", lock);
+            return;
+        }
         new = old;
-
-        if (!(old.s.exclusive_waiters & 1)) ERR("Lock %p is not owned exclusive!\n", lock);
-
         new.s.owners = 0;
         new.s.exclusive_waiters &= ~1;
     } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
@@ -614,15 +620,26 @@ void WINAPI RtlReleaseSRWLockShared( RTL_SRWLOCK *lock )
 {
     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
     union { struct srw_lock s; LONG l; } old, new;
+    static LONG unowned_err_count;
 
     do
     {
         old.s = *u.s;
+        if ((old.s.exclusive_waiters & 1) || !old.s.owners)
+        {
+            if (InterlockedIncrement( &unowned_err_count ) <= 8)
+            {
+                if (old.s.exclusive_waiters & 1) ERR("Lock %p is owned exclusive!\n", lock);
+                else ERR("Lock %p is not owned shared!\n", lock);
+            }
+            else
+            {
+                if (old.s.exclusive_waiters & 1) WARN("Lock %p is owned exclusive!\n", lock);
+                else WARN("Lock %p is not owned shared!\n", lock);
+            }
+            return;
+        }
         new = old;
-
-        if (old.s.exclusive_waiters & 1) ERR("Lock %p is owned exclusive!\n", lock);
-        else if (!old.s.owners) ERR("Lock %p is not owned shared!\n", lock);
-
         --new.s.owners;
     } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
 
