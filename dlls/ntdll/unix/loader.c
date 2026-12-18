@@ -931,9 +931,27 @@ static char *create_app_bundle_loader( const char *wineloader_path, const char *
     BOOL ok = FALSE;
 
     if (!wineloader_path || !display_name || !*display_name) return NULL;
-    if (!(cache_dir = get_bundle_cache_dir())) return NULL;
-    if (!(slug = sanitize_bundle_slug( display_name ))) goto done;
     if (!(loader_dir = realpath_dirname( wineloader_path ))) goto done;
+    {
+        /* A provisioned wine.app (Developer ID + embedded.provisionprofile + restricted
+         * entitlements like com.apple.developer.cross-architecture-support) seals its
+         * Info.plist and bundle structure into the Mach-O CodeDirectory. Copying the
+         * binary into a synthetic bundle with a different Info.plist breaks signature
+         * validation and causes AMFI to reject posix_spawn/exec with EBADMACHO. */
+        char *profile_path = NULL;
+        if (asprintf( &profile_path, "%s/../embedded.provisionprofile", loader_dir ) >= 0)
+        {
+            BOOL provisioned = !access( profile_path, R_OK );
+            free( profile_path );
+            if (provisioned)
+            {
+                TRACE( "skipping synthetic app bundle loader for provisioned %s\n", wineloader_path );
+                goto done;
+            }
+        }
+    }
+    if (!(cache_dir = get_bundle_cache_dir())) goto done;
+    if (!(slug = sanitize_bundle_slug( display_name ))) goto done;
 
     if (asprintf( &bundle, "%s/%s.app", cache_dir, slug ) < 0) bundle = NULL;
     if (bundle && asprintf( &contents, "%s/Contents", bundle ) < 0) contents = NULL;
@@ -994,7 +1012,14 @@ static NTSTATUS loader_exec( char **argv, WORD machine, const char *bundle_loade
 
     if (!bundle_loader && ((argv[1] = get_alternate_wineloader( machine )))) preloader_exec( argv );
 
-    argv[1] = strdup( bundle_loader ? bundle_loader : wineloader );
+    if (bundle_loader)
+    {
+        argv[1] = strdup( bundle_loader );
+        preloader_exec( argv );
+        free( argv[1] );
+    }
+
+    argv[1] = strdup( wineloader );
     preloader_exec( argv );
     return STATUS_INVALID_IMAGE_FORMAT;
 }
@@ -1166,8 +1191,15 @@ NTSTATUS spawn_wineloader( pid_t *pid, char **argv, int socketfd, const struct p
                 free( child_name );
             }
         }
-        argv[1] = bundle_loader ? bundle_loader : strdup( wineloader );
-        if (argv[1])
+        if (bundle_loader)
+        {
+            argv[1] = bundle_loader;
+            err = spawn_loader( pid, argv, env, actions, flags, &sigdefault );
+            free( bundle_loader );
+            if (err)
+                TRACE( "bundle loader spawn failed (%s), falling back to %s\n", strerror( err ), wineloader );
+        }
+        if (err && (argv[1] = strdup( wineloader )))
         {
             err = spawn_loader( pid, argv, env, actions, flags, &sigdefault );
             free( argv[1] );
@@ -3163,6 +3195,15 @@ static int pre_exec(void)
         setenv( "DYLD_LIBRARY_PATH", path, 1 );
         return 1;
     }
+#ifdef __aarch64__
+    if (__builtin_available( macOS 26.0, * ))
+    {
+        const char *use4k = getenv( "WINE_4K_PAGES" );
+        if (!getenv( "WINELOADERNOEXEC" ) && getpagesize() > 4096 &&
+            (use4k ? atoi( use4k ) : has_cross_arch_entitlement()))
+            return 1;
+    }
+#endif
 #ifdef HAVE_WINE_PRELOADER
     return 1;
 #else
