@@ -103,5 +103,7 @@ extern OSVERSIONINFOW OsVersionInfo;
 
 extern BOOL create_fake_dll( const WCHAR *name, const WCHAR *source );
 extern void cleanup_fake_dlls(void);
+extern BOOL queue_copy_section_skip_missing( HSPFILEQ queue, PCWSTR src_root, HINF hinf, HINF hlist,
+                                             PCWSTR section, DWORD style );
 
 #endif /* __SETUPAPI_PRIVATE_H */

@@ -155,6 +155,7 @@ static BOOL copy_files_callback( HINF hinf, PCWSTR field, void *arg )
     INFCONTEXT context;
     struct files_callback_info *info = arg;
     WCHAR src_root[MAX_PATH], *p;
+    BOOL from_wine_source_dir = FALSE;
 
     if (!info->src_root)
     {
@@ -180,6 +181,7 @@ static BOOL copy_files_callback( HINF hinf, PCWSTR field, void *arg )
                      debugstr_w(field), debugstr_w(src_root) );
                 return TRUE;
             }
+            from_wine_source_dir = TRUE;
         }
         else
         {
@@ -191,6 +193,9 @@ static BOOL copy_files_callback( HINF hinf, PCWSTR field, void *arg )
     if (field[0] == '@')  /* special case: copy single file */
         SetupQueueDefaultCopyW( info->queue, info->layout ? info->layout : hinf,
                 info->src_root ? info->src_root : src_root, field+1, field+1, info->copy_flags );
+    else if (from_wine_source_dir)
+        queue_copy_section_skip_missing( info->queue, src_root,
+                info->layout ? info->layout : hinf, hinf, field, info->copy_flags );
     else
         SetupQueueCopySectionW( info->queue, info->src_root ? info->src_root : src_root,
                 info->layout ? info->layout : hinf, hinf, field, info->copy_flags );

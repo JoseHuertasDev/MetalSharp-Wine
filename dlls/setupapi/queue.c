@@ -768,8 +768,8 @@ BOOL WINAPI SetupQueueCopySectionA( HSPFILEQ queue, PCSTR src_root, HINF hinf, H
 /***********************************************************************
  *            SetupQueueCopySectionW   (SETUPAPI.@)
  */
-BOOL WINAPI SetupQueueCopySectionW( HSPFILEQ queue, PCWSTR src_root, HINF hinf, HINF hlist,
-                                    PCWSTR section, DWORD style )
+static BOOL queue_copy_section_internal( HSPFILEQ queue, PCWSTR src_root, HINF hinf, HINF hlist,
+                                         PCWSTR section, DWORD style, BOOL skip_missing )
 {
     WCHAR src_root_buffer[MAX_PATH], src_path[MAX_PATH], src_file[MAX_PATH], dst_file[MAX_PATH], *dest_dir;
     INFCONTEXT context;
@@ -778,8 +778,8 @@ BOOL WINAPI SetupQueueCopySectionW( HSPFILEQ queue, PCWSTR src_root, HINF hinf, 
     BOOL ret = FALSE;
     DWORD len;
 
-    TRACE("queue %p, src_root %s, hinf %p, hlist %p, section %s, style %#lx.\n",
-            queue, debugstr_w(src_root), hinf, hlist, debugstr_w(section), style);
+    TRACE("queue %p, src_root %s, hinf %p, hlist %p, section %s, style %#lx, skip_missing %d.\n",
+            queue, debugstr_w(src_root), hinf, hlist, debugstr_w(section), style, skip_missing);
 
     if (!src_root)
     {
@@ -819,6 +819,36 @@ BOOL WINAPI SetupQueueCopySectionW( HSPFILEQ queue, PCWSTR src_root, HINF hinf, 
 
         get_source_info( hinf, src_file, &params, src_root_buffer, src_path );
 
+        if (skip_missing && src_file[0] != '@')
+        {
+            WCHAR full_path[MAX_PATH];
+            size_t root_len = lstrlenW( src_root_buffer );
+            size_t sub_len = params.SourcePath ? lstrlenW( params.SourcePath ) : 0;
+            size_t file_len = lstrlenW( src_file );
+            BOOL root_sep = root_len > 0 && src_root_buffer[root_len - 1] != '\\';
+            BOOL sub_sep = sub_len > 0 && params.SourcePath[sub_len - 1] != '\\';
+
+            if (root_len + root_sep + sub_len + sub_sep + file_len < ARRAY_SIZE( full_path ))
+            {
+                lstrcpyW( full_path, src_root_buffer );
+                if (root_sep) lstrcatW( full_path, L"\\" );
+                if (sub_len)
+                {
+                    lstrcatW( full_path, params.SourcePath );
+                    if (sub_sep) lstrcatW( full_path, L"\\" );
+                }
+                lstrcatW( full_path, src_file );
+                if (GetFileAttributesW( full_path ) == INVALID_FILE_ATTRIBUTES)
+                {
+                    ERR( "%s: source file %s is missing, skipping\n",
+                         debugstr_w(section), debugstr_w(full_path) );
+                    free( (WCHAR *)params.SourceDescription );
+                    free( (WCHAR *)params.SourceTagfile );
+                    continue;
+                }
+            }
+        }
+
         if (!SetupQueueCopyIndirectW( &params )) goto end;
 
         free( (WCHAR *)params.SourceDescription );
@@ -829,6 +859,20 @@ BOOL WINAPI SetupQueueCopySectionW( HSPFILEQ queue, PCWSTR src_root, HINF hinf, 
 end:
     free( dest_dir );
     return ret;
+}
+
+
+BOOL queue_copy_section_skip_missing( HSPFILEQ queue, PCWSTR src_root, HINF hinf, HINF hlist,
+                                      PCWSTR section, DWORD style )
+{
+    return queue_copy_section_internal( queue, src_root, hinf, hlist, section, style, TRUE );
+}
+
+
+BOOL WINAPI SetupQueueCopySectionW( HSPFILEQ queue, PCWSTR src_root, HINF hinf, HINF hlist,
+                                    PCWSTR section, DWORD style )
+{
+    return queue_copy_section_internal( queue, src_root, hinf, hlist, section, style, FALSE );
 }
 
 
