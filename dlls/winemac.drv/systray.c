@@ -41,6 +41,7 @@ struct tray_icon
     HICON               image;              /* the image to render */
     WCHAR               tiptext[128];       /* tooltip text */
     DWORD               state;              /* state flags */
+    BOOL                suppress_status_item;
     WineStatusItem     *status_item;
     UINT                version;
 };
@@ -107,7 +108,7 @@ static BOOL modify_icon(struct tray_icon *icon, NOTIFYICONDATAW *nid)
             }
             else
             {
-                if (!icon->status_item)
+                if (!icon->status_item && !icon->suppress_status_item)
                 {
                     struct macdrv_thread_data *thread_data = macdrv_init_thread_data();
 
@@ -172,6 +173,31 @@ static BOOL modify_icon(struct tray_icon *icon, NOTIFYICONDATAW *nid)
 }
 
 
+/* Explorer hosts icons for the entire desktop. Check the owner, not
+ * explorer's environment, so only Steam stays out of the Mac menu bar. */
+static BOOL is_steam_window(HWND hwnd)
+{
+    static const WCHAR steam[] = {'\\','s','t','e','a','m','.','e','x','e',0};
+    struct { UNICODE_STRING name; WCHAR buffer[1024]; } image;
+    OBJECT_ATTRIBUTES attr = { .Length = sizeof(attr) };
+    CLIENT_ID cid = {0};
+    DWORD pid;
+    HANDLE process;
+    NTSTATUS status;
+    size_t length;
+
+    if (!NtUserGetWindowThread(hwnd, &pid)) return FALSE;
+    cid.UniqueProcess = ULongToHandle(pid);
+    if (NtOpenProcess(&process, PROCESS_QUERY_LIMITED_INFORMATION, &attr, &cid)) return FALSE;
+    status = NtQueryInformationProcess(process, ProcessImageFileNameWin32, &image, sizeof(image), NULL);
+    NtClose(process);
+    if (status) return FALSE;
+    length = image.name.Length / sizeof(WCHAR);
+    return length >= ARRAY_SIZE(steam) - 1 &&
+           !wcsicmp(image.name.Buffer + length - (ARRAY_SIZE(steam) - 1), steam);
+}
+
+
 /***********************************************************************
  *              add_icon
  *
@@ -199,6 +225,8 @@ static BOOL add_icon(NOTIFYICONDATAW *nid)
     icon->id     = nid->uID;
     icon->owner  = nid->hWnd;
     icon->state  = NIS_HIDDEN;
+    icon->suppress_status_item = is_steam_window(nid->hWnd);
+    if (icon->suppress_status_item) TRACE("keeping Steam icon off the Mac menu bar\n");
 
     list_add_tail(&icon_list, &icon->entry);
 
