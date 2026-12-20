@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -20,11 +21,11 @@ static inline int prctl(int, ...) {
 #endif
 #include <unistd.h>
 #ifdef __APPLE__
-#include <cstring>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
 #include <signal.h>
+#include <strings.h>
 #include <sys/sysctl.h>
 #endif
 
@@ -75,19 +76,90 @@ constexpr NTSTATUS STATUS_INTERNAL_ERROR = 0xC00000E5;
 #ifndef PR_AURORA_SET_X86_FLAGS
 #define PR_AURORA_SET_X86_FLAGS 0x41555006
 #endif
+#if defined(__APPLE__) && defined(__aarch64__)
+namespace {
+using SetX86CompatFn = int (*)(uint32_t);
+
+enum class HardwareTSOProcessState : uint8_t {
+  Unknown = 0,
+  Supported = 1,
+  Unsupported = 2,
+};
+
+struct HardwareTSOBackend {
+  pthread_once_t Once = PTHREAD_ONCE_INIT;
+  SetX86CompatFn SetCompat = nullptr;
+  bool DisabledByEnv = false;
+  std::atomic<uint8_t> ProcessState {static_cast<uint8_t>(HardwareTSOProcessState::Unknown)};
+};
+
+HardwareTSOBackend HWTSOBackend {};
+thread_local bool ThreadHardwareTSOActive = false;
+
+bool IsHardwareTSOEnvDisabled(const char* Value) {
+  if (!Value || !*Value) {
+    return false;
+  }
+  return strcmp(Value, "1") == 0 || strcasecmp(Value, "true") == 0 || strcasecmp(Value, "yes") == 0 || strcasecmp(Value, "on") == 0;
+}
+
+void InitHardwareTSOBackend() {
+  HWTSOBackend.DisabledByEnv = IsHardwareTSOEnvDisabled(getenv("FEX_DISABLE_HW_TSO"));
+  if (HWTSOBackend.DisabledByEnv) {
+    HWTSOBackend.ProcessState.store(static_cast<uint8_t>(HardwareTSOProcessState::Unsupported), std::memory_order_release);
+    return;
+  }
+  HWTSOBackend.SetCompat = reinterpret_cast<SetX86CompatFn>(dlsym(RTLD_DEFAULT, "thread_set_x86_64_compat"));
+  if (!HWTSOBackend.SetCompat) {
+    HWTSOBackend.ProcessState.store(static_cast<uint8_t>(HardwareTSOProcessState::Unsupported), std::memory_order_release);
+  }
+}
+} // namespace
+#endif
+
 static NTSTATUS FEXUnixLib_SetHardwareTSOControlHandler(void* _Args) {
+  if (!_Args) {
+    return STATUS_NOT_SUPPORTED;
+  }
   auto Args = reinterpret_cast<const FEXUnixLib_SetHardwareTSOControlArgs*>(_Args);
 #if defined(__APPLE__) && defined(__aarch64__)
-  const char* DisableHwTso = getenv("FEX_DISABLE_HW_TSO");
-  if (DisableHwTso && *DisableHwTso == '1') {
+  pthread_once(&HWTSOBackend.Once, InitHardwareTSOBackend);
+  if (!Args->Enable) {
+    if (!ThreadHardwareTSOActive) {
+      return STATUS_SUCCESS;
+    }
+    if (!HWTSOBackend.SetCompat) {
+      ThreadHardwareTSOActive = false;
+      return STATUS_NOT_SUPPORTED;
+    }
+    if (HWTSOBackend.SetCompat(0U) == 0) {
+      ThreadHardwareTSOActive = false;
+      return STATUS_SUCCESS;
+    }
     return STATUS_NOT_SUPPORTED;
   }
-  using SetCompatFn = int (*)(uint32_t);
-  static auto SetCompat = reinterpret_cast<SetCompatFn>(dlsym(RTLD_DEFAULT, "thread_set_x86_64_compat"));
-  if (!SetCompat) {
+
+  if (ThreadHardwareTSOActive) {
+    return STATUS_SUCCESS;
+  }
+
+  const auto State = static_cast<HardwareTSOProcessState>(HWTSOBackend.ProcessState.load(std::memory_order_acquire));
+  if (HWTSOBackend.DisabledByEnv || !HWTSOBackend.SetCompat || State == HardwareTSOProcessState::Unsupported) {
     return STATUS_NOT_SUPPORTED;
   }
-  return SetCompat(Args->Enable ? 1U : 0U) == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+
+  if (HWTSOBackend.SetCompat(1U) == 0) {
+    ThreadHardwareTSOActive = true;
+    uint8_t Expected = static_cast<uint8_t>(HardwareTSOProcessState::Unknown);
+    HWTSOBackend.ProcessState.compare_exchange_strong(Expected, static_cast<uint8_t>(HardwareTSOProcessState::Supported),
+                                                      std::memory_order_acq_rel, std::memory_order_acquire);
+    return STATUS_SUCCESS;
+  }
+
+  uint8_t Expected = static_cast<uint8_t>(HardwareTSOProcessState::Unknown);
+  HWTSOBackend.ProcessState.compare_exchange_strong(Expected, static_cast<uint8_t>(HardwareTSOProcessState::Unsupported),
+                                                    std::memory_order_acq_rel, std::memory_order_acquire);
+  return STATUS_NOT_SUPPORTED;
 #else
   if (Args->Enable) {
     int ret = prctl(PR_GET_MEM_MODEL, 0, 0, 0, 0);

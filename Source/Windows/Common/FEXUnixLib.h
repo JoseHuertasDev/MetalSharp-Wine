@@ -29,6 +29,13 @@ bool Available();
 bool TryEnableHardwareTSO();
 
 /**
+ * @brief Disables hardware TSO on the current thread if supported.
+ *
+ * @return true if hardware TSO is disabled on the current thread.
+ */
+bool DisableHardwareTSO();
+
+/**
  * @brief Tries to enable kernel unaligned atomic handling if supported.
  *
  * @param Flags Which unaligned types to enable
