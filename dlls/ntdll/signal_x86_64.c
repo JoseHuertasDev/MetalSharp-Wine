@@ -133,9 +133,15 @@ __ASM_GLOBAL_FUNC( invoke_arm64ec_syscall,
                    "movq %r10,8(%rsp)\n\t"  /* ret address to syscall thunk */
                    "popq %r10\n\t"          /* remove ret address to thunk caller */
                    "movq %r10,8(%rsp)\n\t"  /* and save it */
+                   "cmpq $0x1000,%rax\n\t"
+                   "jae 1f\n\t"
                    "leaq arm64ec_syscalls(%rip),%r10\n\t"
                    "callq *(%r10,%rax,8)\n\t"
-                   "movq (%rsp),%r10\n\t"
+                   "jmp 2f\n"
+                   "1:\tsubq $0x1000,%rax\n\t"
+                   "movq __wine_arm64ec_win32u_syscalls(%rip),%r10\n\t"
+                   "callq *(%r10,%rax,8)\n"
+                   "2:\tmovq (%rsp),%r10\n\t"
                    "pushq 8(%rsp)\n\t"      /* restore ret to caller */
                    "pushq %r10\n\t"         /* and return to syscall thunk */
                    "ret" )

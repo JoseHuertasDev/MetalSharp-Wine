@@ -2580,6 +2580,19 @@ HWND SYSCALL_API NtUserWindowFromPoint( LONG x, LONG y )
 #define SYSCALL_STUB(name) NTSTATUS SYSCALL_API name(void) { SYSCALL_FUNC( name ); }
 ALL_SYSCALL_STUBS
 
+extern const void * const arm64ec_win32u_syscalls[];
+asm( ".section .rdata, \"dr\"\n\t"
+     ".balign 8\n\t"
+     "arm64ec_win32u_syscalls:\n\t"
+#define SYSCALL_ENTRY(id,name,args) ".quad \"#" #name "$hp_target\"\n\t"
+     ALL_SYSCALLS
+#undef SYSCALL_ENTRY
+     ".text" );
+
+#define SYSCALL_ENTRY(id,name,args) 1 +
+static const unsigned int arm64ec_win32u_nb_syscalls = ALL_SYSCALLS 0;
+#undef SYSCALL_ENTRY
+
 #else /*  __arm64ec__ */
 
 #ifdef _WIN64
@@ -2606,8 +2619,19 @@ BOOL WINAPI DllMain( HINSTANCE inst, DWORD reason, void *reserved )
     {
     case DLL_PROCESS_ATTACH:
         LdrDisableThreadCalloutsForDll( inst );
-        if (__wine_syscall_dispatcher) break;  /* already set through Wow64Transition */
         LdrGetDllHandle( NULL, 0, &ntdll_name, &ntdll );
+#ifdef __arm64ec__
+        {
+            struct { const void * const *syscalls; unsigned int count; } *win32u_table;
+            win32u_table = RtlFindExportedRoutineByName( ntdll, "__wine_arm64ec_win32u_syscalls" );
+            if (win32u_table)
+            {
+                win32u_table->syscalls = arm64ec_win32u_syscalls;
+                __atomic_store_n( &win32u_table->count, arm64ec_win32u_nb_syscalls, __ATOMIC_RELEASE );
+            }
+        }
+#endif
+        if (__wine_syscall_dispatcher) break;  /* already set through Wow64Transition */
         dispatcher_ptr = RtlFindExportedRoutineByName( ntdll, "__wine_syscall_dispatcher" );
         __wine_syscall_dispatcher = *dispatcher_ptr;
         __wine_init_unix_call();

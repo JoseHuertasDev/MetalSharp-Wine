@@ -1093,6 +1093,14 @@ asm( ".section .rdata, \"dr\"\n\t"
 #undef SYSCALL_ENTRY
      ".text" );
 
+struct arm64ec_syscall_table
+{
+    const void * const *syscalls;
+    unsigned int count;
+};
+
+struct arm64ec_syscall_table __wine_arm64ec_win32u_syscalls = { 0 };
+
 
 /***********************************************************************
  *           LdrpGetX64Information
@@ -1466,7 +1474,10 @@ __ASM_GLOBAL_FUNC( "#KiUserEmulationDispatcher",
  */
 static void dispatch_syscall( ARM64_NT_CONTEXT *context )
 {
-    if (context->X8 < __nb_syscalls)  /* syscall number in rax */
+    unsigned int win32u_count = __atomic_load_n( &__wine_arm64ec_win32u_syscalls.count, __ATOMIC_ACQUIRE );
+
+    if (context->X8 < __nb_syscalls ||
+        (context->X8 >= 0x1000 && context->X8 - 0x1000 < win32u_count && __wine_arm64ec_win32u_syscalls.syscalls))
     {
         context->X0 = context->X4;  /* get first param from r10 */
         context->X4 = context->Pc;  /* and save return address to syscall thunk */
@@ -2150,7 +2161,7 @@ static void __attribute__((naked)) arm64x_check_call(void)
          "ldr w17, .Lsyscall_seq\n\t"
          "cmp w16, w17\n\t"
          "b.ne .Ljmp\n\t"
-         "ubfx x9, x16, #32, #12\n\t"       /* syscall number */
+         "lsr x9, x16, #32\n\t"             /* syscall number */
          "ldr x16, [x11, #8]\n\t"
          "ldr x17, .Lsyscall_seq + 8\n\t"
          "cmp x16, x17\n\t"
@@ -2160,9 +2171,21 @@ static void __attribute__((naked)) arm64x_check_call(void)
          "cmp x16, x17\n\t"
          "b.ne .Lexit\n\t"
          "cmp x9, #%0\n\t"
-         "b.hs .Lexit\n\t"
+         "b.hs .Lwin32u_syscall\n\t"
          "adr x11, arm64ec_syscalls\n\t"
          "ldr x11, [x11, x9, lsl #3]\n\t"
+         "ret\n"
+         ".Lwin32u_syscall:\n\t"
+         "subs x9, x9, #0x1000\n\t"
+         "b.lo .Lexit\n\t"
+         "adrp x17, __wine_arm64ec_win32u_syscalls\n\t"
+         "add x17, x17, :lo12:__wine_arm64ec_win32u_syscalls\n\t"
+         "ldr w16, [x17, #8]\n\t"
+         "cmp x9, x16\n\t"
+         "b.hs .Lexit\n\t"
+         "ldr x17, [x17]\n\t"
+         "cbz x17, .Lexit\n\t"
+         "ldr x11, [x17, x9, lsl #3]\n\t"
          "ret\n"
          /* check for jmp sequence, after an optional hot-patch lea 0x0(%rsp),%rsp: MetalSharp gives the
           * x64-visible entry points of system DLLs that prologue and a plain jump, as x86_64 Windows and
