@@ -467,6 +467,9 @@ struct JITPointers {
   // RestoreRIPFromHostPC returns Frame->State.rip = RipReg with post-RET RSP intact).
   uint64_t SuspendTrapHandler {};
 #endif
+  // User-space trampoline and C++ helper for unaligned ARM64 LSE atomics (avoids SIGBUS kernel traps).
+  uint64_t UnalignedAtomicTrampoline {};
+  uint64_t HandleUnalignedAtomicHelper {};
 };
 
 // Each guest JIT frame has one of these

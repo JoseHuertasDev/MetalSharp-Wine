@@ -871,6 +871,62 @@ void Dispatcher::EmitDispatcher() {
     brk(SuspendMagic);
   }
 #endif
+  {
+    // User-space trampoline for unaligned ARM64 LSE atomic instructions (CASAL/CASPAL/LD*AL/SWPAL).
+    // Caller emits: blr TMP1; b Done; Aligned: <LSE instr>; Done:
+    // So LR points to `b Done` and *(uint32_t*)(LR + 4) is the exact 32-bit LSE instruction.
+    static_assert(offsetof(FEXCore::Core::CpuStateFrame, Pointers.UnalignedAtomicTrampoline) <= 32760);
+    static_assert(offsetof(FEXCore::Core::CpuStateFrame, Pointers.HandleUnalignedAtomicHelper) <= 32760);
+    UnalignedAtomicTrampolineAddress = GetCursorAddress<uint64_t>();
+
+    // Stack frame (768 bytes, 16-byte aligned):
+    //   [SP +   0 .. 239]: x0..x29 (GPRs[0..29])
+    //   [SP + 240]:        x30 / LR (GPRs[30])
+    //   [SP + 248]:        NZCV
+    //   [SP + 256 .. 767]: q0..q31
+    sub(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::rsp, ARMEmitter::Reg::rsp, 768);
+    for (uint32_t i = 0; i < 30; i += 2) {
+      stp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XRegister(i), ARMEmitter::XRegister(i + 1), ARMEmitter::Reg::rsp, i * 8);
+    }
+    mrs(ARMEmitter::XReg::x0, ARMEmitter::SystemRegister::NZCV);
+    stp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XReg::lr, ARMEmitter::XReg::x0, ARMEmitter::Reg::rsp, 30 * 8);
+    for (uint32_t i = 0; i < 32; i += 2) {
+      stp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::QRegister(i), ARMEmitter::QRegister(i + 1), ARMEmitter::Reg::rsp, 256 + i * 16);
+    }
+
+    mov(ARMEmitter::Size::i64Bit, ARMEmitter::XReg::x0, STATE);
+    add(ARMEmitter::Size::i64Bit, ARMEmitter::XReg::x1, ARMEmitter::Reg::rsp, 0);
+    ldr(ARMEmitter::WReg::w2, ARMEmitter::XReg::lr, 4);
+
+#ifdef ARCHITECTURE_arm64ec
+    ldr(ARMEmitter::XReg::x9, ARMEmitter::XReg::x18, TEB_CPU_AREA_OFFSET);
+    LoadConstant(ARMEmitter::Size::i32Bit, ARMEmitter::Reg::r10, 1);
+    strb(ARMEmitter::WReg::w10, ARMEmitter::XReg::x9, CPU_AREA_IN_SYSCALL_CALLBACK_OFFSET);
+#endif
+
+    ldr(ARMEmitter::XReg::x3, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.HandleUnalignedAtomicHelper));
+    if (!CTX->Config.DisableVixlIndirectCalls) [[unlikely]] {
+      GenerateIndirectRuntimeCall<bool, void*, uint64_t*, uint32_t>(ARMEmitter::Reg::r3);
+    } else {
+      blr(ARMEmitter::Reg::r3);
+    }
+
+#ifdef ARCHITECTURE_arm64ec
+    ldr(ARMEmitter::XReg::x9, ARMEmitter::XReg::x18, TEB_CPU_AREA_OFFSET);
+    strb(ARMEmitter::WReg::zr, ARMEmitter::XReg::x9, CPU_AREA_IN_SYSCALL_CALLBACK_OFFSET);
+#endif
+
+    for (uint32_t i = 0; i < 32; i += 2) {
+      ldp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::QRegister(i), ARMEmitter::QRegister(i + 1), ARMEmitter::Reg::rsp, 256 + i * 16);
+    }
+    ldp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XReg::lr, ARMEmitter::XReg::x0, ARMEmitter::Reg::rsp, 30 * 8);
+    msr(ARMEmitter::SystemRegister::NZCV, ARMEmitter::XReg::x0);
+    for (uint32_t i = 0; i < 30; i += 2) {
+      ldp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XRegister(i), ARMEmitter::XRegister(i + 1), ARMEmitter::Reg::rsp, i * 8);
+    }
+    add(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::rsp, ARMEmitter::Reg::rsp, 768);
+    ret();
+  }
   (void)Bind(&l_CTX);
   dc64(reinterpret_cast<uintptr_t>(CTX));
   (void)Bind(&l_Sleep);
@@ -2955,6 +3011,7 @@ void Dispatcher::InitThreadPointers(FEXCore::Core::InternalThreadState* Thread) 
 #ifdef _WIN32
     Ptrs.SuspendTrapHandler = SuspendTrapHandlerAddress;
 #endif
+    Ptrs.UnalignedAtomicTrampoline = UnalignedAtomicTrampolineAddress;
 
     // Fill in the fallback handlers
     InterpreterOps::FillFallbackIndexPointers(Ptrs.FallbackHandlerPointers, &ABIPointers[0]);

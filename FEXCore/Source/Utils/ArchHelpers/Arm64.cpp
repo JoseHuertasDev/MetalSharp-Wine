@@ -2211,5 +2211,24 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
   return std::nullopt;
 }
 
+bool HandleUnalignedAtomicInstruction(FEXCore::Core::CpuStateFrame* Frame, uint64_t* GPRs, uint32_t Instr) {
+#ifdef ARCHITECTURE_arm64
+  auto CTX = static_cast<Context::ContextImpl*>(Frame->Thread->CTX);
+  uint32_t* StrictSplitLockMutex {CTX->Config.StrictInProcessSplitLocks ? &CTX->StrictSplitLockMutex : nullptr};
+
+  if ((Instr & ArchHelpers::Arm64::CASPAL_MASK) == ArchHelpers::Arm64::CASPAL_INST) {
+    return ArchHelpers::Arm64::HandleCASPAL(Instr, GPRs, StrictSplitLockMutex);
+  }
+  if ((Instr & ArchHelpers::Arm64::CASAL_MASK) == ArchHelpers::Arm64::CASAL_INST) {
+    return ArchHelpers::Arm64::HandleCASAL(GPRs, Instr, StrictSplitLockMutex);
+  }
+  if ((Instr & LDAXR_MASK) != LDAR_INST && (Instr & LDAXR_MASK) != LDAPR_INST && (Instr & LDAXR_MASK) != STLR_INST &&
+      (Instr & ArchHelpers::Arm64::ATOMIC_MEM_MASK) == ArchHelpers::Arm64::ATOMIC_MEM_INST) {
+    return ArchHelpers::Arm64::HandleAtomicMemOp(Instr, GPRs, StrictSplitLockMutex);
+  }
+  LogMan::Msg::EFmt("Unhandled inline unaligned atomic: Instruction: 0x{:08x}", Instr);
+#endif
+  return false;
+}
 
 } // namespace FEXCore::ArchHelpers::Arm64
