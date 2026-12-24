@@ -148,7 +148,7 @@ static __thread sigset_t msync_lock_sigset;
 
 /* Native probes supply controlled handlers. Real ARM Wine retains masking
  * until its complete suspension and context protocol is separately verified. */
-#if defined(__APPLE__) && (defined(__x86_64__) || defined(MSYNC_GATE_NATIVE_TEST))
+#if defined(__APPLE__) && (defined(__x86_64__) || defined(__aarch64__) || defined(MSYNC_GATE_NATIVE_TEST))
 #define MSYNC_USE_DEFERRED_SIGNALS
 #endif
 
