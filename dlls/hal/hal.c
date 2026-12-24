@@ -90,8 +90,8 @@ KIRQL FASTCALL KfAcquireSpinLock( KSPIN_LOCK *lock )
 void WINAPI KeAcquireSpinLock( KSPIN_LOCK *lock, KIRQL *irql )
 {
     TRACE("lock %p, irql %p.\n", lock, irql);
+    *irql = KeRaiseIrqlToDpcLevel();
     KeAcquireSpinLockAtDpcLevel( lock );
-    *irql = 0;
 }
 
 DEFINE_FASTCALL_WRAPPER( KfReleaseSpinLock, 8 )
@@ -104,11 +104,13 @@ void WINAPI KeReleaseSpinLock( KSPIN_LOCK *lock, KIRQL irql )
 {
     TRACE("lock %p, irql %u.\n", lock, irql);
     KeReleaseSpinLockFromDpcLevel( lock );
+    KeLowerIrql( irql );
 }
 
 DEFINE_FASTCALL_WRAPPER( KeAcquireInStackQueuedSpinLock, 8 )
 void FASTCALL KeAcquireInStackQueuedSpinLock( KSPIN_LOCK *lock, KLOCK_QUEUE_HANDLE *queue )
 {
+    queue->OldIrql = KeRaiseIrqlToDpcLevel();
     call_fastcall_func2( KeAcquireInStackQueuedSpinLockAtDpcLevel, lock, queue );
 }
 
@@ -116,6 +118,7 @@ DEFINE_FASTCALL1_WRAPPER( KeReleaseInStackQueuedSpinLock )
 void FASTCALL KeReleaseInStackQueuedSpinLock( KLOCK_QUEUE_HANDLE *queue )
 {
     call_fastcall_func1( KeReleaseInStackQueuedSpinLockFromDpcLevel, queue );
+    KeLowerIrql( queue->OldIrql );
 }
 #endif /* __i386__ */
 
@@ -124,21 +127,7 @@ void FASTCALL KeReleaseInStackQueuedSpinLock( KLOCK_QUEUE_HANDLE *queue )
 DEFINE_FASTCALL1_WRAPPER( KfLowerIrql )
 VOID FASTCALL KfLowerIrql(KIRQL NewIrql)
 {
-    FIXME( "(%u) stub!\n", NewIrql );
-}
-
-DEFINE_FASTCALL1_WRAPPER( KfRaiseIrql )
-KIRQL FASTCALL KfRaiseIrql(KIRQL NewIrql)
-{
-    FIXME( "(%u) stub!\n", NewIrql );
-
-    return 0;
-}
-
-KIRQL WINAPI KeGetCurrentIrql(VOID)
-{
-    FIXME( " stub!\n");
-    return 0;
+    KeLowerIrql( NewIrql );
 }
 
 UCHAR WINAPI READ_PORT_UCHAR(UCHAR *port)
@@ -194,4 +183,22 @@ ULONGLONG WINAPI KeQueryPerformanceCounter(LARGE_INTEGER *frequency)
 
     NtQueryPerformanceCounter(&counter, frequency);
     return counter.QuadPart;
+}
+
+/***********************************************************************
+ *           KeStallExecutionProcessor   (HAL.@)
+ */
+void WINAPI KeStallExecutionProcessor( ULONG microseconds )
+{
+    LARGE_INTEGER frequency, start, now;
+    ULONGLONG ticks;
+
+    if (!microseconds) return;
+    NtQueryPerformanceCounter( &start, &frequency );
+    ticks = (microseconds * (ULONGLONG)frequency.QuadPart + 999999) / 1000000;
+    do
+    {
+        YieldProcessor();
+        NtQueryPerformanceCounter( &now, NULL );
+    } while ((ULONGLONG)(now.QuadPart - start.QuadPart) < ticks);
 }

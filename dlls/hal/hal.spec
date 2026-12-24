@@ -15,7 +15,7 @@
 @ stub KeTryToAcquireQueuedSpinLockRaiseToSynch
 @ stdcall -fastcall -arch=i386 KfAcquireSpinLock(ptr)
 @ stdcall -fastcall -arch=arm,arm64,i386 KfLowerIrql(long)
-@ stdcall -fastcall -arch=arm,arm64,i386 KfRaiseIrql(long)
+@ stdcall -fastcall -arch=arm,arm64,i386 KfRaiseIrql(long) ntoskrnl.exe.KfRaiseIrql
 @ stdcall -fastcall -arch=i386 KfReleaseSpinLock(ptr long)
 @ stub HalAcquireDisplayOwnership
 @ stub HalAdjustResourceList
@@ -70,14 +70,14 @@
 @ stub KdComPortInUse
 @ stdcall -arch=i386 KeAcquireSpinLock(ptr ptr)
 @ stub KeFlushWriteBuffer
-@ stdcall -arch=arm,arm64,i386 KeGetCurrentIrql()
+@ stdcall -arch=arm,arm64,i386 KeGetCurrentIrql() ntoskrnl.exe.KeGetCurrentIrql
 @ stdcall -arch=x86_64 KeLowerIrql(long) ntoskrnl.exe.KeLowerIrql
 @ stdcall -ret64 KeQueryPerformanceCounter(ptr)
 @ stub KeRaiseIrql
-@ stub KeRaiseIrqlToDpcLevel
+@ stdcall KeRaiseIrqlToDpcLevel() ntoskrnl.exe.KeRaiseIrqlToDpcLevel
 @ stub KeRaiseIrqlToSynchLevel
 @ stdcall -arch=i386 KeReleaseSpinLock(ptr long)
-@ stub KeStallExecutionProcessor
+@ stdcall KeStallExecutionProcessor(long)
 @ stub READ_PORT_BUFFER_UCHAR
 @ stub READ_PORT_BUFFER_ULONG
 @ stub READ_PORT_BUFFER_USHORT

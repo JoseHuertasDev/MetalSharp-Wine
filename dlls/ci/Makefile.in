@@ -1,0 +1,6 @@
+MODULE = ci.dll
+IMPORTS = ntoskrnl
+DELAYIMPORTS = wintrust
+
+SOURCES = \
+	main.c

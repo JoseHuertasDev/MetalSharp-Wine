@@ -1573,53 +1573,6 @@ void WINAPI RtlRbRemoveNode( RTL_RB_TREE *tree, RTL_BALANCED_NODE *node )
     if (tree->root) tree->root->Red = 0;
 }
 
-/***********************************************************************
- *           RtlInitializeGenericTableAvl  (NTDLL.@)
- */
-void WINAPI RtlInitializeGenericTableAvl(PRTL_AVL_TABLE table, PRTL_AVL_COMPARE_ROUTINE compare,
-                                         PRTL_AVL_ALLOCATE_ROUTINE allocate, PRTL_AVL_FREE_ROUTINE free, void *context)
-{
-    FIXME("%p %p %p %p %p: stub\n", table, compare, allocate, free, context);
-}
-
-/******************************************************************************
- *           RtlEnumerateGenericTableWithoutSplayingAvl  (NTDLL.@)
- */
-void * WINAPI RtlEnumerateGenericTableWithoutSplayingAvl(RTL_AVL_TABLE *table, PVOID *previous)
-{
-    static int warn_once;
-
-    if (!warn_once++)
-        FIXME("(%p, %p) stub!\n", table, previous);
-    return NULL;
-}
-
-/******************************************************************************
- *  RtlNumberGenericTableElementsAvl  (NTDLL.@)
- */
-ULONG WINAPI RtlNumberGenericTableElementsAvl(RTL_AVL_TABLE *table)
-{
-    FIXME("(%p) stub!\n", table);
-    return 0;
-}
-
-/***********************************************************************
- *           RtlInsertElementGenericTableAvl  (NTDLL.@)
- */
-void WINAPI RtlInsertElementGenericTableAvl(PRTL_AVL_TABLE table, void *buffer, ULONG size, BOOL *element)
-{
-    FIXME("%p %p %lu %p: stub\n", table, buffer, size, element);
-}
-
-/******************************************************************************
- *           RtlLookupElementGenericTableAvl  (NTDLL.@)
- */
-void * WINAPI RtlLookupElementGenericTableAvl(PRTL_AVL_TABLE table, void *buffer)
-{
-    FIXME("(%p, %p) stub!\n", table, buffer);
-    return NULL;
-}
-
 /*********************************************************************
  *           RtlQueryPackageIdentity [NTDLL.@]
  */

@@ -944,6 +944,29 @@ NTSTATUS WINAPI IoGetDevicePropertyData( DEVICE_OBJECT *device, const DEVPROPKEY
     return STATUS_SUCCESS;
 }
 
+ULONG WINAPI IoWMIDeviceObjectToProviderId( DEVICE_OBJECT *device )
+{
+    if (!device || device->Type != IO_TYPE_DEVICE) return 0;
+    return CONTAINING_RECORD( device, struct wine_device, device_obj )->provider_id;
+}
+
+NTSTATUS WINAPI IoGetDeviceNumaNode( DEVICE_OBJECT *device, USHORT *node )
+{
+    DEVPROPTYPE type;
+    ULONG value, size;
+    NTSTATUS status;
+
+    if (!device || device->Type != IO_TYPE_DEVICE || !node) return STATUS_INVALID_PARAMETER;
+    if (!(device->Flags & DO_BUS_ENUMERATED_DEVICE)) return STATUS_NOT_FOUND;
+    status = IoGetDevicePropertyData( device, &DEVPKEY_Device_Numa_Node, LOCALE_NEUTRAL, 0, sizeof(value),
+                                      &value, &size, &type );
+    if (status == ERROR_NOT_FOUND || status == ERROR_FILE_NOT_FOUND) return STATUS_NOT_FOUND;
+    if (status) return NT_ERROR( status ) ? status : STATUS_UNSUCCESSFUL;
+    if (type != DEVPROP_TYPE_UINT32 || size != sizeof(value) || value >= 0xffff) return STATUS_NOT_FOUND;
+    *node = value;
+    return STATUS_SUCCESS;
+}
+
 /***********************************************************************
  *           IoGetDeviceProperty   (NTOSKRNL.EXE.@)
  */

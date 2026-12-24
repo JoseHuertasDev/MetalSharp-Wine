@@ -48,6 +48,7 @@
 typedef LONG KPRIORITY;
 
 typedef ULONG_PTR KSPIN_LOCK, *PKSPIN_LOCK;
+typedef LONG EX_SPIN_LOCK, *PEX_SPIN_LOCK;
 
 typedef ULONG_PTR ERESOURCE_THREAD;
 typedef ERESOURCE_THREAD *PERESOURCE_THREAD;
@@ -60,6 +61,7 @@ struct _DEVICE_OBJECT;
 struct _DRIVER_OBJECT;
 struct _KPROCESS;
 
+typedef ULONG_PTR (WINAPI *PKIPI_BROADCAST_WORKER)(ULONG_PTR);
 typedef VOID (WINAPI *PKDEFERRED_ROUTINE)(struct _KDPC *, PVOID, PVOID, PVOID);
 typedef VOID (WINAPI *PKSTART_ROUTINE)(PVOID);
 
@@ -310,7 +312,9 @@ typedef enum _POOL_TYPE {
   NonPagedPoolCacheAligned,
   PagedPoolCacheAligned,
   NonPagedPoolCacheAlignedMustS,
-  MaxPoolType
+  MaxPoolType,
+  NonPagedPoolNx = 512,
+  NonPagedPoolNxCacheAligned = 516
 } POOL_TYPE;
 
 typedef enum _EX_POOL_PRIORITY {
@@ -631,6 +635,15 @@ typedef struct _DRIVER_OBJECT *PDRIVER_OBJECT;
 
 /* Irp definitions */
 typedef UCHAR KIRQL, *PKIRQL;
+
+#define PASSIVE_LEVEL  0
+#define APC_LEVEL      1
+#define DISPATCH_LEVEL 2
+#ifdef __i386__
+#define IPI_LEVEL      29
+#else
+#define IPI_LEVEL      14
+#endif
 typedef CCHAR KPROCESSOR_MODE;
 typedef enum _KAPC_ENVIRONMENT
 {
@@ -675,6 +688,10 @@ typedef struct _KAPC {
   KPROCESSOR_MODE  ApcMode;
   BOOLEAN  Inserted;
 } KAPC, *PKAPC, *RESTRICTED_POINTER PRKAPC;
+
+typedef enum _IO_PRIORITY_HINT {
+    IoPriorityVeryLow, IoPriorityLow, IoPriorityNormal, IoPriorityHigh, IoPriorityCritical, MaxIoPriorityTypes
+} IO_PRIORITY_HINT;
 
 typedef struct _IRP {
   CSHORT  Type;
@@ -782,6 +799,24 @@ typedef enum _DEVICE_RELATION_TYPE {
   TargetDeviceRelation,
   SingleBusRelations
 } DEVICE_RELATION_TYPE, *PDEVICE_RELATION_TYPE;
+
+#define FO_SYNCHRONOUS_IO            0x00000002
+#define FO_ALERTABLE_IO              0x00000004
+#define FO_NO_INTERMEDIATE_BUFFERING 0x00000008
+#define FO_WRITE_THROUGH             0x00000010
+#define FO_SEQUENTIAL_ONLY           0x00000020
+#define FO_DELETE_ON_CLOSE           0x00010000
+#define FO_RANDOM_ACCESS             0x00100000
+
+typedef struct _SHARE_ACCESS {
+  ULONG OpenCount;
+  ULONG Readers;
+  ULONG Writers;
+  ULONG Deleters;
+  ULONG SharedRead;
+  ULONG SharedWrite;
+  ULONG SharedDelete;
+} SHARE_ACCESS, *PSHARE_ACCESS;
 
 typedef struct _FILE_OBJECT {
   CSHORT  Type;
@@ -1073,6 +1108,15 @@ typedef union _POWER_STATE {
   DEVICE_POWER_STATE  DeviceState;
 } POWER_STATE, *PPOWER_STATE;
 
+#define CmResourceTypePort            1
+#define CmResourceTypeMemory          3
+#define CmResourceTypeMemoryLarge     7
+#define CM_RESOURCE_MEMORY_LARGE      0x0e00
+#define CM_RESOURCE_MEMORY_LARGE_40   0x0200
+#define CM_RESOURCE_MEMORY_LARGE_48   0x0400
+#define CM_RESOURCE_MEMORY_LARGE_64   0x0800
+
+#pragma pack(push,4)
 typedef struct _CM_PARTIAL_RESOURCE_DESCRIPTOR {
   UCHAR Type;
   UCHAR ShareDisposition;
@@ -1089,7 +1133,7 @@ typedef struct _CM_PARTIAL_RESOURCE_DESCRIPTOR {
     struct {
       ULONG Level;
       ULONG Vector;
-      ULONG Affinity;
+      KAFFINITY Affinity;
     } Interrupt;
     struct {
       PHYSICAL_ADDRESS Start;
@@ -1115,6 +1159,7 @@ typedef struct _CM_PARTIAL_RESOURCE_DESCRIPTOR {
     } DeviceSpecificData;
   } u;
 } CM_PARTIAL_RESOURCE_DESCRIPTOR, *PCM_PARTIAL_RESOURCE_DESCRIPTOR;
+#pragma pack(pop)
 
 typedef struct _CM_PARTIAL_RESOURCE_LIST {
   USHORT  Version;
@@ -1646,6 +1691,9 @@ typedef struct _GENERAL_LOOKASIDE_POOL
     GENERAL_LOOKASIDE_LAYOUT
 } GENERAL_LOOKASIDE_POOL, *PGENERAL_LOOKASIDE_POOL;
 
+#define EX_LOOKASIDE_LIST_EX_FLAGS_RAISE_ON_FAIL 0x1
+#define EX_LOOKASIDE_LIST_EX_FLAGS_FAIL_NO_RAISE 0x2
+
 typedef struct _LOOKASIDE_LIST_EX
 {
     GENERAL_LOOKASIDE_POOL L;
@@ -1781,6 +1829,7 @@ typedef enum _WORK_QUEUE_TYPE {
 } WORK_QUEUE_TYPE;
 
 typedef void (WINAPI *PIO_WORKITEM_ROUTINE)(PDEVICE_OBJECT,void*);
+typedef void (WINAPI *PIO_WORKITEM_ROUTINE_EX)(void*,void*,PIO_WORKITEM);
 
 NTSTATUS WINAPI ObCloseHandle(IN HANDLE handle);
 
@@ -1866,6 +1915,15 @@ NTSTATUS  WINAPI DbgQueryDebugFilterState(ULONG, ULONG);
 
 void    FASTCALL ExAcquireFastMutex(FAST_MUTEX*);
 void    FASTCALL ExAcquireFastMutexUnsafe(PFAST_MUTEX);
+KIRQL     WINAPI ExAcquireSpinLockExclusive(EX_SPIN_LOCK*);
+KIRQL     WINAPI ExAcquireSpinLockShared(EX_SPIN_LOCK*);
+void      WINAPI ExAcquireSpinLockExclusiveAtDpcLevel(EX_SPIN_LOCK*);
+void      WINAPI ExAcquireSpinLockSharedAtDpcLevel(EX_SPIN_LOCK*);
+void      WINAPI ExReleaseSpinLockExclusive(EX_SPIN_LOCK*,KIRQL);
+void      WINAPI ExReleaseSpinLockShared(EX_SPIN_LOCK*,KIRQL);
+void      WINAPI ExReleaseSpinLockExclusiveFromDpcLevel(EX_SPIN_LOCK*);
+void      WINAPI ExReleaseSpinLockSharedFromDpcLevel(EX_SPIN_LOCK*);
+BOOLEAN   WINAPI ExTryConvertSharedSpinLockExclusive(EX_SPIN_LOCK*);
 BOOLEAN   WINAPI ExAcquireResourceExclusiveLite(ERESOURCE*,BOOLEAN);
 BOOLEAN   WINAPI ExAcquireResourceSharedLite(ERESOURCE*,BOOLEAN);
 BOOLEAN   WINAPI ExAcquireSharedStarveExclusive(ERESOURCE*,BOOLEAN);
@@ -1884,6 +1942,12 @@ NTSTATUS  WINAPI ExDeleteResourceLite(ERESOURCE*);
 ULONG     WINAPI ExGetExclusiveWaiterCount(ERESOURCE*);
 KPROCESSOR_MODE WINAPI ExGetPreviousMode(void);
 ULONG     WINAPI ExGetSharedWaiterCount(ERESOURCE*);
+NTSTATUS  WINAPI ExInitializeLookasideListEx(LOOKASIDE_LIST_EX*,PALLOCATE_FUNCTION_EX,PFREE_FUNCTION_EX,
+                                              POOL_TYPE,ULONG,SIZE_T,ULONG,USHORT);
+void      WINAPI ExDeleteLookasideListEx(LOOKASIDE_LIST_EX*);
+void      WINAPI ExFlushLookasideListEx(LOOKASIDE_LIST_EX*);
+void*     WINAPI ExAllocateFromLookasideListEx(LOOKASIDE_LIST_EX*);
+void      WINAPI ExFreeToLookasideListEx(LOOKASIDE_LIST_EX*,void*);
 void      WINAPI ExInitializeNPagedLookasideList(PNPAGED_LOOKASIDE_LIST,PALLOCATE_FUNCTION,PFREE_FUNCTION,ULONG,SIZE_T,ULONG,USHORT);
 void      WINAPI ExInitializePagedLookasideList(PPAGED_LOOKASIDE_LIST,PALLOCATE_FUNCTION,PFREE_FUNCTION,ULONG,SIZE_T,ULONG,USHORT);
 NTSTATUS  WINAPI ExInitializeResourceLite(ERESOURCE*);
@@ -1897,6 +1961,10 @@ void *    WINAPI ExRegisterCallback(PCALLBACK_OBJECT,PCALLBACK_FUNCTION,void*);
 void    FASTCALL ExReleaseFastMutex(FAST_MUTEX*);
 void    FASTCALL ExReleaseFastMutexUnsafe(PFAST_MUTEX);
 void      WINAPI ExReleaseResourceForThreadLite(ERESOURCE*,ERESOURCE_THREAD);
+#define FLAG_OWNER_POINTER_IS_THREAD 1
+void      WINAPI ExSetResourceOwnerPointer(ERESOURCE*,void*);
+void      WINAPI ExSetResourceOwnerPointerEx(ERESOURCE*,void*,ULONG);
+BOOLEAN   WINAPI RtlIsServicePackVersionInstalled(ULONG);
 ULONG     WINAPI ExSetTimerResolution(ULONG,BOOLEAN);
 void      WINAPI ExUnregisterCallback(void*);
 
@@ -1908,6 +1976,15 @@ void      WINAPI ExUnregisterCallback(void*);
 
 void      WINAPI IoFreeErrorLogEntry(void*);
 void      WINAPI IoFreeIrp(IRP*);
+IO_PRIORITY_HINT WINAPI IoGetIoPriorityHint(IRP*);
+NTSTATUS  WINAPI IoSetIoPriorityHint(IRP*,IO_PRIORITY_HINT);
+NTSTATUS  WINAPI IoGetActivityIdIrp(IRP*,GUID*);
+NTSTATUS  WINAPI IoSetActivityIdIrp(IRP*,const GUID*);
+const GUID *WINAPI IoGetActivityIdThread(void);
+const GUID *WINAPI IoSetActivityIdThread(const GUID*);
+void      WINAPI IoClearActivityIdThread(const GUID*);
+NTSTATUS  WINAPI IoPropagateActivityIdToThread(IRP*,GUID*,const GUID**);
+void      WINAPI IoTransferActivityId(const GUID*,const GUID*);
 void      WINAPI IoFreeMdl(MDL*);
 void      WINAPI IoFreeWorkItem(PIO_WORKITEM);
 void      WINAPI IoAcquireCancelSpinLock(KIRQL*);
@@ -1925,6 +2002,8 @@ PIRP      WINAPI IoBuildSynchronousFsdRequest(ULONG,DEVICE_OBJECT*,PVOID,ULONG,P
 NTSTATUS  WINAPI IoCallDriver(DEVICE_OBJECT*,IRP*);
 BOOLEAN   WINAPI IoCancelIrp(IRP*);
 VOID      WINAPI IoCompleteRequest(IRP*,UCHAR);
+NTSTATUS  WINAPI IoCheckShareAccess(ACCESS_MASK,ULONG,FILE_OBJECT*,SHARE_ACCESS*,BOOLEAN);
+NTSTATUS  WINAPI IoCheckShareAccessEx(ACCESS_MASK,ULONG,FILE_OBJECT*,SHARE_ACCESS*,BOOLEAN,BOOLEAN*);
 NTSTATUS  WINAPI IoCreateDevice(DRIVER_OBJECT*,ULONG,UNICODE_STRING*,DEVICE_TYPE,ULONG,BOOLEAN,DEVICE_OBJECT**);
 NTSTATUS  WINAPI IoCreateDeviceSecure(DRIVER_OBJECT*,ULONG,UNICODE_STRING*,DEVICE_TYPE,ULONG,BOOLEAN,PCUNICODE_STRING,LPCGUID,DEVICE_OBJECT**);
 NTSTATUS  WINAPI IoCreateDriver(UNICODE_STRING*,PDRIVER_INITIALIZE);
@@ -1938,6 +2017,7 @@ PEPROCESS WINAPI IoGetCurrentProcess(void);
 NTSTATUS  WINAPI IoGetDeviceInterfaces(const GUID*,PDEVICE_OBJECT,ULONG,PWSTR*);
 NTSTATUS  WINAPI IoGetDeviceInterfacePropertyData(UNICODE_STRING*,const DEVPROPKEY*,LCID,ULONG,ULONG,void*,ULONG*,DEVPROPTYPE*);
 NTSTATUS  WINAPI IoGetDeviceObjectPointer(UNICODE_STRING*,ACCESS_MASK,PFILE_OBJECT*,PDEVICE_OBJECT*);
+NTSTATUS  WINAPI IoGetDeviceNumaNode(DEVICE_OBJECT*,USHORT*);
 NTSTATUS  WINAPI IoGetDeviceProperty(PDEVICE_OBJECT,DEVICE_REGISTRY_PROPERTY,ULONG,PVOID,PULONG);
 NTSTATUS  WINAPI IoGetDevicePropertyData(PDEVICE_OBJECT,const DEVPROPKEY*,LCID,ULONG,ULONG,void*,ULONG*,DEVPROPTYPE*);
 PVOID     WINAPI IoGetDriverObjectExtension(PDRIVER_OBJECT,PVOID);
@@ -1951,6 +2031,12 @@ BOOLEAN   WINAPI IoIs32bitProcess(IRP*);
 #endif
 NTSTATUS  WINAPI IoOpenDeviceRegistryKey(DEVICE_OBJECT*,ULONG,ACCESS_MASK,HANDLE*);
 void      WINAPI IoQueueWorkItem(PIO_WORKITEM,PIO_WORKITEM_ROUTINE,WORK_QUEUE_TYPE,void*);
+void      WINAPI IoQueueWorkItemEx(PIO_WORKITEM,PIO_WORKITEM_ROUTINE_EX,WORK_QUEUE_TYPE,void*);
+void      WINAPI IoInitializeWorkItem(void*,PIO_WORKITEM);
+void      WINAPI IoUninitializeWorkItem(PIO_WORKITEM);
+ULONG     WINAPI IoSizeofWorkItem(void);
+ULONG     WINAPI IoWithinStackLimits(ULONG_PTR,SIZE_T);
+NTSTATUS  WINAPI IoCreateSystemThread(void*,HANDLE*,ULONG,OBJECT_ATTRIBUTES*,HANDLE,CLIENT_ID*,PKSTART_ROUTINE,void*);
 NTSTATUS  WINAPI IoRegisterDeviceInterface(PDEVICE_OBJECT,const GUID*,PUNICODE_STRING,PUNICODE_STRING);
 void      WINAPI IoReleaseCancelSpinLock(KIRQL);
 void      WINAPI IoReleaseRemoveLockAndWaitEx(IO_REMOVE_LOCK*,void*,ULONG);
@@ -1958,9 +2044,15 @@ void      WINAPI IoReleaseRemoveLockEx(IO_REMOVE_LOCK*,void*,ULONG);
 NTSTATUS  WINAPI IoReportTargetDeviceChange(DEVICE_OBJECT*,void*);
 NTSTATUS  WINAPI IoReportTargetDeviceChangeAsynchronous(DEVICE_OBJECT*,void*,PDEVICE_CHANGE_COMPLETE_CALLBACK,void*);
 void      WINAPI IoReuseIrp(IRP*,NTSTATUS);
+void      WINAPI IoRemoveShareAccess(FILE_OBJECT*,SHARE_ACCESS*);
+void      WINAPI IoSetMasterIrpStatus(IRP*,NTSTATUS);
+void      WINAPI IoSetShareAccess(ACCESS_MASK,ULONG,FILE_OBJECT*,SHARE_ACCESS*);
+void      WINAPI IoSetShareAccessEx(ACCESS_MASK,ULONG,FILE_OBJECT*,SHARE_ACCESS*,BOOLEAN*);
 NTSTATUS  WINAPI IoSetDeviceInterfacePropertyData(UNICODE_STRING*,const DEVPROPKEY*,LCID,ULONG,DEVPROPTYPE,ULONG,void*);
 NTSTATUS  WINAPI IoSetDeviceInterfaceState(UNICODE_STRING*,BOOLEAN);
 NTSTATUS  WINAPI IoSetDevicePropertyData(DEVICE_OBJECT*,const DEVPROPKEY*,LCID,ULONG,DEVPROPTYPE,ULONG,void*);
+void      WINAPI IoUpdateShareAccess(FILE_OBJECT*,SHARE_ACCESS*);
+ULONG     WINAPI IoWMIDeviceObjectToProviderId(DEVICE_OBJECT*);
 NTSTATUS  WINAPI IoWMIRegistrationControl(PDEVICE_OBJECT,ULONG);
 
 void    FASTCALL KeAcquireInStackQueuedSpinLockAtDpcLevel(KSPIN_LOCK*,KLOCK_QUEUE_HANDLE*);
@@ -1969,6 +2061,10 @@ void      WINAPI KeAcquireSpinLock(KSPIN_LOCK*,KIRQL*);
 #else
 #define KeAcquireSpinLock( lock, irql ) *(irql) = KeAcquireSpinLockRaiseToDpc( lock )
 KIRQL     WINAPI KeAcquireSpinLockRaiseToDpc(KSPIN_LOCK*);
+KIRQL   FASTCALL KeAcquireSpinLockForDpc(KSPIN_LOCK*);
+void    FASTCALL KeAcquireInStackQueuedSpinLockForDpc(KSPIN_LOCK*,KLOCK_QUEUE_HANDLE*);
+BOOLEAN FASTCALL KeTestSpinLock(KSPIN_LOCK*);
+BOOLEAN FASTCALL KeTryToAcquireSpinLockAtDpcLevel(KSPIN_LOCK*);
 #endif
 void      WINAPI KeAcquireSpinLockAtDpcLevel(KSPIN_LOCK*);
 void      WINAPI DECLSPEC_NORETURN KeBugCheckEx(ULONG,ULONG_PTR,ULONG_PTR,ULONG_PTR,ULONG_PTR);
@@ -1977,10 +2073,38 @@ void      WINAPI KeClearEvent(PRKEVENT);
 NTSTATUS  WINAPI KeDelayExecutionThread(KPROCESSOR_MODE,BOOLEAN,LARGE_INTEGER*);
 void      WINAPI KeEnterCriticalRegion(void);
 void      WINAPI KeGenericCallDpc(PKDEFERRED_ROUTINE,PVOID);
+KIRQL     WINAPI KeGetCurrentIrql(void);
+KIRQL   FASTCALL KfRaiseIrql(KIRQL);
+KIRQL     WINAPI KeRaiseIrqlToDpcLevel(void);
+void      WINAPI KeLowerIrql(KIRQL);
 ULONG     WINAPI KeGetCurrentProcessorNumber(void);
+ULONG     WINAPI KeGetCurrentProcessorNumberEx(PROCESSOR_NUMBER*);
+ULONG     WINAPI KeGetProcessorIndexFromNumber(PROCESSOR_NUMBER*);
+NTSTATUS  WINAPI KeGetProcessorNumberFromIndex(ULONG,PROCESSOR_NUMBER*);
+USHORT    WINAPI KeGetCurrentNodeNumber(void);
+void      WINAPI KeFlushQueuedDpcs(void);
+BOOLEAN   WINAPI KeInsertQueueDpc(KDPC*,void*,void*);
+BOOLEAN   WINAPI KeRemoveQueueDpc(KDPC*);
+BOOLEAN   WINAPI KeIsExecutingDpc(void);
+ULONG_PTR WINAPI KeIpiGenericCall(PKIPI_BROADCAST_WORKER,ULONG_PTR);
+KAFFINITY WINAPI KeQueryGroupAffinity(USHORT);
+USHORT    WINAPI KeQueryHighestNodeNumber(void);
+void      WINAPI KeQueryNodeActiveAffinity(USHORT,GROUP_AFFINITY*,USHORT*);
+USHORT    WINAPI KeQueryNodeMaximumProcessorCount(USHORT);
+NTSTATUS  WINAPI KeQueryLogicalProcessorRelationship(PROCESSOR_NUMBER*,LOGICAL_PROCESSOR_RELATIONSHIP,
+                                                     SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*,ULONG*);
+void      WINAPI KeQuerySystemTimePrecise(LARGE_INTEGER*);
+ULONGLONG WINAPI KeQueryUnbiasedInterruptTime(void);
+void      WINAPI KeRevertToUserGroupAffinityThread(GROUP_AFFINITY*);
+void      WINAPI KeSetSystemGroupAffinityThread(GROUP_AFFINITY*,GROUP_AFFINITY*);
+void      WINAPI KeSetImportanceDpc(KDPC*,KDPC_IMPORTANCE);
+void      WINAPI KeSetTargetProcessorDpc(KDPC*,CCHAR);
+NTSTATUS  WINAPI KeSetTargetProcessorDpcEx(KDPC*,PROCESSOR_NUMBER*);
+ULONG     WINAPI RtlNumberOfSetBitsUlongPtr(ULONG_PTR);
 PKTHREAD  WINAPI KeGetCurrentThread(void);
 void      WINAPI KeInitializeDeviceQueue(KDEVICE_QUEUE*);
 void      WINAPI KeInitializeDpc(KDPC*,PKDEFERRED_ROUTINE,void*);
+void      WINAPI KeInitializeThreadedDpc(KDPC*,PKDEFERRED_ROUTINE,void*);
 void      WINAPI KeInitializeEvent(PRKEVENT,EVENT_TYPE,BOOLEAN);
 void      WINAPI KeInitializeMutex(PRKMUTEX,ULONG);
 void      WINAPI KeInitializeSemaphore(PRKSEMAPHORE,LONG,LONG);
@@ -1990,7 +2114,10 @@ BOOLEAN   WINAPI KeInsertDeviceQueue(KDEVICE_QUEUE*,KDEVICE_QUEUE_ENTRY*);
 void      WINAPI KeLeaveCriticalRegion(void);
 ULONG     WINAPI KeQueryActiveProcessorCountEx(USHORT);
 KAFFINITY WINAPI KeQueryActiveProcessors(void);
+KPRIORITY WINAPI KeQueryPriorityThread(PKTHREAD);
 void      WINAPI KeQuerySystemTime(LARGE_INTEGER*);
+ULONGLONG WINAPI KeQueryInterruptTime(void);
+void      WINAPI KeStallExecutionProcessor(ULONG);
 void      WINAPI KeQueryTickCount(LARGE_INTEGER*);
 ULONG     WINAPI KeQueryTimeIncrement(void);
 LONG      WINAPI KeReadStateEvent(PRKEVENT);
@@ -1999,6 +2126,10 @@ LONG      WINAPI KeReleaseMutex(PRKMUTEX,BOOLEAN);
 LONG      WINAPI KeReleaseSemaphore(PRKSEMAPHORE,KPRIORITY,LONG,BOOLEAN);
 void      WINAPI KeReleaseSpinLock(KSPIN_LOCK*,KIRQL);
 void      WINAPI KeReleaseSpinLockFromDpcLevel(KSPIN_LOCK*);
+#ifndef __i386__
+void    FASTCALL KeReleaseSpinLockForDpc(KSPIN_LOCK*,KIRQL);
+void    FASTCALL KeReleaseInStackQueuedSpinLockForDpc(KLOCK_QUEUE_HANDLE*);
+#endif
 KDEVICE_QUEUE_ENTRY * WINAPI KeRemoveDeviceQueue(KDEVICE_QUEUE*);
 LONG      WINAPI KeResetEvent(PRKEVENT);
 void      WINAPI KeRevertToUserAffinityThread(void);
@@ -2009,6 +2140,8 @@ void      WINAPI KeSetSystemAffinityThread(KAFFINITY);
 KAFFINITY WINAPI KeSetSystemAffinityThreadEx(KAFFINITY affinity);
 BOOLEAN   WINAPI KeSetTimer(KTIMER*,LARGE_INTEGER,KDPC*);
 BOOLEAN   WINAPI KeSetTimerEx(KTIMER*,LARGE_INTEGER,LONG,KDPC*);
+BOOLEAN   WINAPI KeSetCoalescableTimer(KTIMER*,LARGE_INTEGER,ULONG,ULONG,KDPC*);
+void      WINAPI ExQueryTimerResolution(ULONG*,ULONG*,ULONG*);
 void      WINAPI KeSignalCallDpcDone(void*);
 BOOLEAN   WINAPI KeSignalCallDpcSynchronize(void*);
 NTSTATUS  WINAPI KeWaitForMultipleObjects(ULONG,void*[],WAIT_TYPE,KWAIT_REASON,KPROCESSOR_MODE,BOOLEAN,LARGE_INTEGER*,KWAIT_BLOCK*);
@@ -2030,6 +2163,11 @@ void      WINAPI MmUnlockPages(PMDLX);
 
 void    FASTCALL ObfReferenceObject(void*);
 void      WINAPI ObDereferenceObject(void*);
+void      WINAPI ObDereferenceObjectDeferDelete(void*);
+void      WINAPI ObDereferenceObjectDeferDeleteWithTag(void*,ULONG);
+NTSTATUS  WINAPI ObReferenceObjectByHandleWithTag(HANDLE,ACCESS_MASK,POBJECT_TYPE,KPROCESSOR_MODE,ULONG,
+                                                  void**,POBJECT_HANDLE_INFORMATION);
+NTSTATUS  WINAPI ObReferenceObjectByPointerWithTag(void*,ACCESS_MASK,POBJECT_TYPE,KPROCESSOR_MODE,ULONG);
 USHORT    WINAPI ObGetFilterVersion(void);
 NTSTATUS  WINAPI ObRegisterCallbacks(POB_CALLBACK_REGISTRATION, void**);
 NTSTATUS  WINAPI ObReferenceObjectByHandle(HANDLE,ACCESS_MASK,POBJECT_TYPE,KPROCESSOR_MODE,PVOID*,POBJECT_HANDLE_INFORMATION);
@@ -2045,12 +2183,20 @@ void      WINAPI PoStartNextPowerIrp(IRP*);
 NTSTATUS  WINAPI PsCreateSystemThread(PHANDLE,ULONG,POBJECT_ATTRIBUTES,HANDLE,PCLIENT_ID,PKSTART_ROUTINE,PVOID);
 #define          PsGetCurrentProcess() IoGetCurrentProcess()
 #define          PsGetCurrentThread() ((PETHREAD)KeGetCurrentThread())
+void      WINAPI SeCaptureSubjectContext(SECURITY_SUBJECT_CONTEXT*);
+void      WINAPI SeReleaseSubjectContext(SECURITY_SUBJECT_CONTEXT*);
+TOKEN_TYPE WINAPI SeTokenType(PACCESS_TOKEN);
 HANDLE    WINAPI PsGetCurrentProcessId(void);
 HANDLE    WINAPI PsGetCurrentThreadId(void);
+void *    WINAPI PsGetCurrentThreadTeb(void);
 HANDLE    WINAPI PsGetProcessInheritedFromUniqueProcessId(PEPROCESS);
 BOOLEAN   WINAPI PsGetVersion(ULONG*,ULONG*,ULONG*,UNICODE_STRING*);
 NTSTATUS  WINAPI PsTerminateSystemThread(NTSTATUS);
 
+ULONGLONG WINAPI RtlCmDecodeMemIoResource(CM_PARTIAL_RESOURCE_DESCRIPTOR*,ULONGLONG*);
+NTSTATUS  WINAPI RtlCmEncodeMemIoResource(CM_PARTIAL_RESOURCE_DESCRIPTOR*,UCHAR,ULONGLONG,ULONGLONG);
+ULONGLONG WINAPI RtlIoDecodeMemIoResource(IO_RESOURCE_DESCRIPTOR*,ULONGLONG*,ULONGLONG*,ULONGLONG*);
+NTSTATUS  WINAPI RtlIoEncodeMemIoResource(IO_RESOURCE_DESCRIPTOR*,UCHAR,ULONGLONG,ULONGLONG,ULONGLONG,ULONGLONG);
 #ifdef __x86_64__
 NTSYSAPI void WINAPI RtlCopyMemoryNonTemporal(void*,const void*,SIZE_T);
 #else

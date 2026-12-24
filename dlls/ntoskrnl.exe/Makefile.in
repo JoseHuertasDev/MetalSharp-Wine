@@ -6,8 +6,11 @@ DELAYIMPORTS = rpcrt4 setupapi
 VER_PRODUCTVERSION = 6,1,7601,21863
 
 SOURCES = \
+	etw.c \
 	instr.c \
 	ntoskrnl.c \
 	plugplay.idl \
 	pnp.c \
+	processor.c \
+	share.c \
 	sync.c

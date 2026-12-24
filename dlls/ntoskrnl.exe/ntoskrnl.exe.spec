@@ -1,5 +1,13 @@
+@ stdcall EtwActivityIdControl(long ptr)
+@ stdcall EtwEventEnabled(int64 ptr)
+@ stdcall EtwProviderEnabled(int64 long int64)
+@ stdcall EtwRegister(ptr ptr ptr ptr)
 @ stdcall EtwRegisterClassicProvider(ptr long ptr ptr ptr)
 @ stdcall EtwUnregister(int64)
+@ stdcall EtwWrite(int64 ptr ptr long ptr)
+@ stdcall EtwWriteEx(int64 ptr int64 long ptr ptr long ptr)
+@ stdcall EtwWriteString(int64 long int64 ptr wstr)
+@ stdcall EtwWriteTransfer(int64 ptr ptr ptr long ptr)
 @ stdcall -arch=!i386 ExAcquireFastMutex(ptr)
 @ stdcall -fastcall ExAcquireFastMutexUnsafe(ptr)
 @ stub ExAcquireRundownProtection
@@ -16,6 +24,10 @@
 @ stdcall -fastcall ExReleaseResourceLite(ptr)
 @ stub ExReleaseRundownProtection
 @ stub ExReleaseRundownProtectionEx
+@ stdcall ExReleaseSpinLockExclusive(ptr long)
+@ stdcall ExReleaseSpinLockExclusiveFromDpcLevel(ptr)
+@ stdcall ExReleaseSpinLockShared(ptr long)
+@ stdcall ExReleaseSpinLockSharedFromDpcLevel(ptr)
 @ stub ExRundownCompleted
 @ stub ExWaitForRundownProtectionRelease
 @ stub ExfAcquirePushLockExclusive
@@ -52,6 +64,7 @@
 @ stdcall -fastcall IofCompleteRequest(ptr long)
 @ stdcall -arch=!i386 KeAcquireInStackQueuedSpinLock(ptr ptr)
 @ stdcall -fastcall KeAcquireInStackQueuedSpinLockAtDpcLevel(ptr ptr)
+@ stdcall -fastcall -arch=!i386 KeAcquireInStackQueuedSpinLockForDpc(ptr ptr)
 @ stdcall -fastcall KeAcquireGuardedMutexUnsafe(ptr)
 @ stdcall -fastcall KeAcquireGuardedMutex(ptr)
 @ stdcall KeEnterGuardedRegion()
@@ -59,6 +72,7 @@
 @ stdcall KeExpandKernelStackAndCalloutEx(ptr ptr long long ptr)
 @ stdcall KeLeaveGuardedRegion()
 @ stdcall -arch=!i386 KeReleaseInStackQueuedSpinLock(ptr)
+@ stdcall -fastcall -arch=!i386 KeReleaseInStackQueuedSpinLockForDpc(ptr)
 @ stdcall -fastcall KeReleaseInStackQueuedSpinLockFromDpcLevel(ptr)
 @ stdcall -fastcall KeReleaseGuardedMutexUnsafe(ptr)
 @ stdcall -fastcall KeReleaseGuardedMutex(ptr)
@@ -137,6 +151,11 @@
 @ stdcall ExAcquireResourceSharedLite(ptr long)
 @ stdcall ExAcquireSharedStarveExclusive(ptr long)
 @ stdcall ExAcquireSharedWaitForExclusive(ptr long)
+@ stdcall ExAcquireSpinLockExclusive(ptr)
+@ stdcall ExAcquireSpinLockExclusiveAtDpcLevel(ptr)
+@ stdcall ExAcquireSpinLockShared(ptr)
+@ stdcall ExAcquireSpinLockSharedAtDpcLevel(ptr)
+@ stdcall ExAllocateFromLookasideListEx(ptr)
 @ stub ExAllocateFromPagedLookasideList
 @ stdcall ExAllocatePool(long long)
 @ stdcall ExAllocatePool2(int64 long long)
@@ -146,6 +165,7 @@
 @ stdcall ExAllocatePoolWithTagPriority(long long long long)
 @ stub ExConvertExclusiveToSharedLite
 @ stdcall ExCreateCallback(ptr ptr long long)
+@ stdcall ExDeleteLookasideListEx(ptr)
 @ stdcall ExDeleteNPagedLookasideList(ptr)
 @ stdcall ExDeletePagedLookasideList(ptr)
 @ stdcall ExDeleteResourceLite(ptr)
@@ -154,15 +174,18 @@
 @ stub ExEnumHandleTable
 @ extern ExEventObjectType
 @ stub ExExtendZone
+@ stdcall ExFlushLookasideListEx(ptr)
 @ stdcall -fastcall ExfUnblockPushLock(ptr ptr)
 @ stdcall ExFreePool(ptr)
 @ stdcall ExFreePoolWithTag(ptr long)
+@ stdcall ExFreeToLookasideListEx(ptr ptr)
 @ stub ExFreeToPagedLookasideList
 @ stub ExGetCurrentProcessorCounts
 @ stub ExGetCurrentProcessorCpuUsage
 @ stdcall ExGetExclusiveWaiterCount(ptr)
 @ stdcall ExGetPreviousMode()
 @ stdcall ExGetSharedWaiterCount(ptr)
+@ stdcall ExInitializeLookasideListEx(ptr ptr ptr long long long long long)
 @ stdcall ExInitializeNPagedLookasideList(ptr ptr ptr long long long long)
 @ stdcall ExInitializePagedLookasideList(ptr ptr ptr long long long long)
 @ stdcall ExInitializeResourceLite(ptr)
@@ -184,6 +207,7 @@
 @ stdcall ExLocalTimeToSystemTime(ptr ptr) RtlLocalTimeToSystemTime
 @ stdcall ExNotifyCallback(ptr ptr ptr)
 @ stub ExQueryPoolBlockSize
+@ stdcall ExQueryTimerResolution(ptr ptr ptr)
 @ stub ExQueueWorkItem
 @ stub ExRaiseAccessViolation
 @ stub ExRaiseDatatypeMisalignment
@@ -194,10 +218,12 @@
 @ stub ExReinitializeResourceLite
 @ stdcall ExReleaseResourceForThreadLite(ptr long)
 @ extern ExSemaphoreObjectType
-@ stub ExSetResourceOwnerPointer
+@ stdcall ExSetResourceOwnerPointer(ptr ptr)
+@ stdcall ExSetResourceOwnerPointerEx(ptr ptr long)
 @ stdcall ExSetTimerResolution(long long)
 @ stub ExSystemExceptionFilter
 @ stdcall ExSystemTimeToLocalTime(ptr ptr) RtlSystemTimeToLocalTime
+@ stdcall ExTryConvertSharedSpinLockExclusive(ptr)
 @ stdcall ExUnregisterCallback(ptr)
 @ stdcall ExUuidCreate(ptr)
 @ stub ExVerifySuite
@@ -356,7 +382,9 @@
 @ stub IoCheckQuerySetFileInformation
 @ stub IoCheckQuerySetVolumeInformation
 @ stub IoCheckQuotaBufferValidity
-@ stub IoCheckShareAccess
+@ stdcall IoCheckShareAccess(long long ptr ptr long)
+@ stdcall IoCheckShareAccessEx(long long ptr ptr long ptr)
+@ stdcall IoClearActivityIdThread(ptr)
 @ stdcall IoCompleteRequest(ptr long)
 @ stub IoConnectInterrupt
 @ stub IoCreateController
@@ -373,6 +401,7 @@
 @ stub IoCreateStreamFileObjectLite
 @ stdcall IoCreateSymbolicLink(ptr ptr)
 @ stdcall IoCreateSynchronizationEvent(ptr ptr)
+@ stdcall IoCreateSystemThread(ptr ptr long ptr long ptr ptr ptr)
 @ stdcall IoCreateUnprotectedSymbolicLink(ptr ptr)
 @ stdcall IoCsqInitialize(ptr ptr ptr ptr ptr ptr ptr)
 @ stub IoCsqInsertIrp
@@ -399,6 +428,8 @@
 @ stdcall IoFreeIrp(ptr)
 @ stdcall IoFreeMdl(ptr)
 @ stdcall IoFreeWorkItem(ptr)
+@ stdcall IoGetActivityIdIrp(ptr ptr)
+@ stdcall IoGetActivityIdThread()
 @ stdcall IoGetAttachedDevice(ptr)
 @ stdcall IoGetAttachedDeviceReference(ptr)
 @ stub IoGetBaseFileSystemDeviceObject
@@ -409,6 +440,7 @@
 @ stub IoGetDeviceInterfaceAlias
 @ stdcall IoGetDeviceInterfacePropertyData(ptr ptr long long long ptr ptr ptr)
 @ stdcall IoGetDeviceInterfaces(ptr ptr long ptr)
+@ stdcall IoGetDeviceNumaNode(ptr ptr)
 @ stdcall IoGetDeviceObjectPointer(ptr long ptr ptr)
 @ stdcall IoGetDeviceProperty(ptr long long ptr ptr)
 @ stdcall IoGetDevicePropertyData(ptr ptr long long long ptr ptr ptr)
@@ -418,6 +450,7 @@
 @ stdcall IoGetDriverObjectExtension(ptr ptr)
 @ stub IoGetFileObjectGenericMapping
 @ stub IoGetInitialStack
+@ stdcall IoGetIoPriorityHint(ptr)
 @ stub IoGetLowerDeviceObject
 @ stdcall IoGetRelatedDeviceObject(ptr)
 @ stdcall IoGetRequestorProcess(ptr)
@@ -428,6 +461,7 @@
 @ stdcall IoInitializeIrp(ptr long long)
 @ stdcall IoInitializeRemoveLockEx(ptr long long long long)
 @ stdcall IoInitializeTimer(ptr ptr ptr)
+@ stdcall IoInitializeWorkItem(ptr ptr)
 @ stdcall IoInvalidateDeviceRelations(ptr long)
 @ stub IoInvalidateDeviceState
 @ stdcall -arch=win64 IoIs32bitProcess(ptr)
@@ -441,12 +475,14 @@
 @ stdcall IoOpenDeviceRegistryKey(ptr long long ptr)
 @ stub IoPageRead
 @ stub IoPnPDeliverServicePowerNotification
+@ stdcall IoPropagateActivityIdToThread(ptr ptr ptr)
 @ stdcall IoQueryDeviceDescription(ptr ptr ptr ptr ptr ptr ptr ptr)
 @ stub IoQueryFileDosDeviceName
 @ stub IoQueryFileInformation
 @ stub IoQueryVolumeInformation
 @ stub IoQueueThreadIrp
 @ stdcall IoQueueWorkItem(ptr ptr long ptr)
+@ stdcall IoQueueWorkItemEx(ptr ptr long ptr)
 @ stub IoRaiseHardError
 @ stub IoRaiseInformationalHardError
 @ stub IoReadDiskSignature
@@ -465,7 +501,7 @@
 @ stdcall IoReleaseRemoveLockAndWaitEx(ptr ptr long)
 @ stdcall IoReleaseRemoveLockEx(ptr ptr long)
 @ stub IoReleaseVpbSpinLock
-@ stub IoRemoveShareAccess
+@ stdcall IoRemoveShareAccess(ptr ptr)
 @ stub IoReportDetectedDevice
 @ stub IoReportHalResourceUsage
 @ stdcall IoReportResourceForDetection(ptr ptr long ptr ptr long ptr)
@@ -474,6 +510,8 @@
 @ stdcall IoReportTargetDeviceChangeAsynchronous(ptr ptr ptr ptr)
 @ stub IoRequestDeviceEject
 @ stdcall IoReuseIrp(ptr long)
+@ stdcall IoSetActivityIdIrp(ptr ptr)
+@ stdcall IoSetActivityIdThread(ptr)
 @ stub IoSetCompletionRoutineEx
 @ stdcall IoSetDeviceInterfacePropertyData(ptr ptr long long long long ptr)
 @ stdcall IoSetDeviceInterfaceState(ptr long)
@@ -483,12 +521,16 @@
 @ stub IoSetHardErrorOrVerifyDevice
 @ stub IoSetInformation
 @ stub IoSetIoCompletion
+@ stdcall IoSetIoPriorityHint(ptr long)
+@ stdcall IoSetMasterIrpStatus(ptr long)
 @ stub IoSetPartitionInformationEx
-@ stub IoSetShareAccess
+@ stdcall IoSetShareAccess(long long ptr ptr)
+@ stdcall IoSetShareAccessEx(long long ptr ptr ptr)
 @ stub IoSetStartIoAttributes
 @ stub IoSetSystemPartition
 @ stdcall IoSetThreadHardErrorMode(long)
 @ stub IoSetTopLevelIrp
+@ stdcall IoSizeofWorkItem()
 @ stdcall IoStartNextPacket(ptr long)
 @ stub IoStartNextPacketByKey
 @ stub IoStartPacket
@@ -498,17 +540,20 @@
 @ stub IoSynchronousInvalidateDeviceRelations
 @ stub IoSynchronousPageWrite
 @ stdcall IoThreadToProcess(ptr)
+@ stdcall IoTransferActivityId(ptr ptr)
+@ stdcall IoUninitializeWorkItem(ptr)
 @ stdcall IoUnregisterFileSystem(ptr)
 @ stub IoUnregisterFsRegistrationChange
 @ stdcall IoUnregisterPlugPlayNotification(ptr)
 @ stdcall IoUnregisterShutdownNotification(ptr)
-@ stub IoUpdateShareAccess
+@ stdcall IoUpdateShareAccess(ptr ptr)
 @ stub IoValidateDeviceIoControlAccess
 @ stub IoVerifyPartitionTable
 @ stub IoVerifyVolume
 @ stub IoVolumeDeviceToDosName
 @ stub IoWMIAllocateInstanceIds
 @ stub IoWMIDeviceObjectToInstanceName
+@ stdcall IoWMIDeviceObjectToProviderId(ptr)
 @ stub IoWMIExecuteMethod
 @ stub IoWMIHandleToInstanceName
 @ stdcall IoWMIOpenBlock(ptr long ptr)
@@ -522,6 +567,7 @@
 @ stub IoWMISetSingleItem
 @ stub IoWMISuggestInstanceName
 @ stub IoWMIWriteEvent
+@ stdcall IoWithinStackLimits(long long)
 @ stub IoWriteErrorLogEntry
 @ stub IoWriteOperationCount
 @ stub IoWritePartitionTableEx
@@ -541,6 +587,7 @@
 @ stdcall Ke386SetIoAccessMap(long ptr)
 @ stub KeAcquireInterruptSpinLock
 @ stdcall KeAcquireSpinLockAtDpcLevel(ptr)
+@ stdcall -fastcall -arch=!i386 KeAcquireSpinLockForDpc(ptr)
 @ stdcall -arch=!i386 KeAcquireSpinLockRaiseToDpc(ptr)
 @ stub KeAddSystemServiceTable
 @ stdcall KeAlertThread(ptr long)
@@ -565,11 +612,14 @@
 @ stub KeFindConfigurationNextEntry
 @ stub KeFlushEntireTb
 @ stdcall KeFlushQueuedDpcs()
-@ stdcall -arch=x86_64 KeGetCurrentIrql()
-@ stdcall KeGetCurrentProcessorNumber() NtGetCurrentProcessorNumber
+@ stdcall KeGetCurrentIrql()
+@ stdcall KeGetCurrentNodeNumber()
+@ stdcall KeGetCurrentProcessorNumber()
 @ stdcall KeGetCurrentProcessorNumberEx(ptr)
 @ stdcall KeGetCurrentThread()
 @ stub KeGetPreviousMode
+@ stdcall KeGetProcessorIndexFromNumber(ptr)
+@ stdcall KeGetProcessorNumberFromIndex(long ptr)
 @ stub KeGetRecommendedSharedDataAlignment
 @ stub KeI386AbiosCall
 @ stub KeI386AllocateGdtSelectors
@@ -585,6 +635,7 @@
 @ stdcall KeInitializeApc(ptr ptr long ptr ptr ptr long ptr)
 @ stdcall KeInitializeDeviceQueue(ptr)
 @ stdcall KeInitializeDpc(ptr ptr ptr)
+@ stdcall KeInitializeThreadedDpc(ptr ptr ptr)
 @ stdcall KeInitializeEvent(ptr long long)
 @ stub KeInitializeInterrupt
 @ stub KeInitializeMutant
@@ -601,11 +652,12 @@
 @ stdcall KeInsertQueue(ptr ptr)
 @ stub KeInsertQueueApc
 @ stdcall KeInsertQueueDpc(ptr ptr ptr)
+@ stdcall KeIpiGenericCall(ptr long)
 @ stub KeIsAttachedProcess
-@ stub KeIsExecutingDpc
+@ stdcall KeIsExecutingDpc()
 @ stdcall KeLeaveCriticalRegion()
 @ stub KeLoaderBlock
-@ stdcall -arch=x86_64 KeLowerIrql(long)
+@ stdcall KeLowerIrql(long)
 @ stub KeNumberProcessors
 @ stub KeProfileInterrupt
 @ stub KeProfileInterruptWithSource
@@ -615,14 +667,21 @@
 @ stdcall KeQueryActiveProcessorCount(ptr)
 @ stdcall KeQueryActiveGroupCount() GetActiveProcessorGroupCount
 @ stdcall KeQueryGroupAffinity(long)
+@ stdcall KeQueryHighestNodeNumber()
 @ stdcall KeQueryInterruptTime()
+@ stdcall KeQueryLogicalProcessorRelationship(ptr long ptr ptr)
 @ stdcall KeQueryPriorityThread(ptr)
 @ stub KeQueryRuntimeThread
 @ stdcall KeQuerySystemTime(ptr)
+@ stdcall KeQuerySystemTimePrecise(ptr)
 @ stdcall KeQueryTickCount(ptr)
 @ stdcall KeQueryTimeIncrement()
+@ stdcall KeQueryUnbiasedInterruptTime()
+@ stdcall KeRaiseIrqlToDpcLevel()
 @ stdcall KeQueryMaximumGroupCount() GetMaximumProcessorGroupCount
 @ stdcall KeQueryMaximumProcessorCountEx(long)
+@ stdcall KeQueryNodeActiveAffinity(long ptr ptr)
+@ stdcall KeQueryNodeMaximumProcessorCount(long)
 @ stdcall KeQueryMaximumProcessorCount()
 @ stub KeRaiseUserException
 @ stdcall KeReadStateEvent(ptr)
@@ -638,24 +697,27 @@
 @ stdcall KeReleaseMutex(ptr long)
 @ stdcall KeReleaseSemaphore(ptr long long long)
 @ stdcall -arch=!i386 KeReleaseSpinLock(ptr long)
+@ stdcall -fastcall -arch=!i386 KeReleaseSpinLockForDpc(ptr long)
 @ stdcall KeReleaseSpinLockFromDpcLevel(ptr)
 @ stub KeRemoveByKeyDeviceQueue
 @ stub KeRemoveByKeyDeviceQueueIfBusy
 @ stdcall KeRemoveDeviceQueue(ptr)
 @ stub KeRemoveEntryDeviceQueue
 @ stub KeRemoveQueue
-@ stub KeRemoveQueueDpc
+@ stdcall KeRemoveQueueDpc(ptr)
 @ stub KeRemoveSystemServiceTable
 @ stdcall KeResetEvent(ptr)
 @ stub KeRestoreFloatingPointState
 @ stdcall KeRevertToUserAffinityThread()
 @ stdcall KeRevertToUserAffinityThreadEx(long)
+@ stdcall KeRevertToUserGroupAffinityThread(ptr)
 @ stub KeRundownQueue
 @ stub KeSaveFloatingPointState
 @ stub KeSaveStateForHibernate
 @ extern KeServiceDescriptorTable
 @ stub KeSetAffinityThread
 @ stub KeSetBasePriorityThread
+@ stdcall KeSetCoalescableTimer(ptr int64 long long ptr)
 @ stub KeSetDmaIoCoherency
 @ stdcall KeSetEvent(ptr long long)
 @ stub KeSetEventBoostPriority
@@ -666,6 +728,7 @@
 @ stub KeSetProfileIrql
 @ stdcall KeSetSystemAffinityThread(long)
 @ stdcall KeSetSystemAffinityThreadEx(long)
+@ stdcall KeSetSystemGroupAffinityThread(ptr ptr)
 @ stdcall KeSetTargetProcessorDpc(ptr long)
 @ stdcall KeSetTargetProcessorDpcEx(ptr ptr)
 @ stub KeSetTimeIncrement
@@ -675,7 +738,9 @@
 @ stub KeSynchronizeExecution
 @ stub KeTerminateThread
 @ stdcall KeTestAlertThread(long)
+@ stdcall -fastcall -arch=!i386 KeTestSpinLock(ptr)
 @ extern KeTickCount
+@ stdcall -fastcall -arch=!i386 KeTryToAcquireSpinLockAtDpcLevel(ptr)
 @ stdcall KeUnstackDetachProcess(ptr)
 @ stub KeUpdateRunTime
 @ stub KeUpdateSystemTime
@@ -683,7 +748,7 @@
 @ stdcall KeWaitForMultipleObjects(long ptr long long long long ptr ptr)
 @ stdcall KeWaitForMutexObject(ptr long long long ptr)
 @ stdcall KeWaitForSingleObject(ptr long long long ptr)
-@ stdcall -arch=x86_64 KfRaiseIrql(long ptr)
+@ stdcall -fastcall KfRaiseIrql(long)
 @ stub KiBugCheckData
 @ stub KiCoprocessorError
 @ stub KiDeliverApc
@@ -857,6 +922,8 @@
 @ stub ObCreateObject
 @ stub ObCreateObjectType
 @ stdcall ObDereferenceObject(ptr)
+@ stdcall ObDereferenceObjectDeferDelete(ptr)
+@ stdcall ObDereferenceObjectDeferDeleteWithTag(ptr long)
 @ stub ObDereferenceSecurityDescriptor
 @ stub ObFindHandleForObject
 @ stdcall ObGetFilterVersion()
@@ -870,8 +937,10 @@
 @ stdcall ObQueryNameString(ptr ptr long ptr)
 @ stub ObQueryObjectAuditingByHandle
 @ stdcall ObReferenceObjectByHandle(long long ptr long ptr ptr)
+@ stdcall ObReferenceObjectByHandleWithTag(long long ptr long long ptr ptr)
 @ stdcall ObReferenceObjectByName(ptr long ptr long ptr long ptr ptr)
 @ stdcall ObReferenceObjectByPointer(ptr long ptr long)
+@ stdcall ObReferenceObjectByPointerWithTag(ptr long ptr long long)
 @ stub ObReferenceSecurityDescriptor
 @ stdcall ObRegisterCallbacks(ptr ptr)
 @ stub ObReleaseObjectSecurity
@@ -917,6 +986,7 @@
 @ stdcall PsGetCurrentProcessSessionId()
 @ stdcall PsGetCurrentThread() KeGetCurrentThread
 @ stdcall PsGetCurrentThreadId()
+@ stdcall PsGetCurrentThreadTeb()
 @ stub PsGetCurrentThreadPreviousMode
 @ stub PsGetCurrentThreadStackBase
 @ stub PsGetCurrentThreadStackLimit
@@ -956,6 +1026,7 @@
 @ stub PsIsThreadImpersonating
 @ stub PsIsThreadTerminating
 @ stub PsJobType
+@ extern PsLoadedModuleList
 @ stdcall PsLookupProcessByProcessId(ptr ptr)
 @ stub PsLookupProcessThreadByCid
 @ stdcall PsLookupThreadByThreadId(ptr ptr)
@@ -1028,6 +1099,8 @@
 @ stdcall RtlClearAllBits(ptr)
 @ stub RtlClearBit
 @ stdcall RtlClearBits(ptr long long)
+@ stdcall -ret64 RtlCmDecodeMemIoResource(ptr ptr)
+@ stdcall RtlCmEncodeMemIoResource(ptr long int64 int64)
 @ stdcall RtlCompareMemory(ptr ptr long)
 @ stdcall RtlCompareMemoryUlong(ptr long long)
 @ stdcall RtlCompareString(ptr ptr long)
@@ -1064,7 +1137,7 @@
 @ stdcall RtlDeleteAce(ptr long)
 @ stdcall RtlDeleteAtomFromAtomTable(ptr long)
 @ stdcall RtlDeleteElementGenericTable(ptr ptr)
-@ stub RtlDeleteElementGenericTableAvl
+@ stdcall RtlDeleteElementGenericTableAvl(ptr ptr)
 @ stdcall RtlDeleteNoSplay(ptr ptr)
 @ stub RtlDeleteOwnersRanges
 @ stub RtlDeleteRange
@@ -1080,7 +1153,7 @@
 @ stdcall -arch=win32 RtlEnlargedUnsignedDivide(int64 long ptr)
 @ stdcall -arch=win32 -ret64 RtlEnlargedUnsignedMultiply(long long)
 @ stdcall RtlEnumerateGenericTable(ptr long)
-@ stub RtlEnumerateGenericTableAvl
+@ stdcall RtlEnumerateGenericTableAvl(ptr long)
 @ stub RtlEnumerateGenericTableLikeADirectory
 @ stdcall RtlEnumerateGenericTableWithoutSplaying(ptr ptr)
 @ stdcall RtlEnumerateGenericTableWithoutSplayingAvl(ptr ptr)
@@ -1125,7 +1198,7 @@
 @ stdcall RtlGetDaclSecurityDescriptor(ptr ptr ptr ptr)
 @ stub RtlGetDefaultCodePage
 @ stdcall RtlGetElementGenericTable(ptr long)
-@ stub RtlGetElementGenericTableAvl
+@ stdcall RtlGetElementGenericTableAvl(ptr long)
 @ stdcall RtlGetExtendedContextLength(long ptr)
 @ stdcall RtlGetExtendedContextLength2(long ptr int64)
 @ stub RtlGetFirstRange
@@ -1162,13 +1235,15 @@
 @ stdcall RtlInsertElementGenericTable(ptr ptr long ptr)
 @ stdcall RtlInsertElementGenericTableAvl(ptr ptr long ptr)
 @ stub RtlInsertElementGenericTableFull
-@ stub RtlInsertElementGenericTableFullAvl
+@ stdcall RtlInsertElementGenericTableFullAvl(ptr ptr long ptr ptr long)
 @ stub RtlInsertUnicodePrefix
 @ stdcall RtlInt64ToUnicodeString(int64 long ptr)
 @ stdcall RtlIntegerToChar(long long long ptr)
 @ stub RtlIntegerToUnicode
 @ stdcall RtlIntegerToUnicodeString(long long ptr)
 @ stub RtlInvertRangeList
+@ stdcall -ret64 RtlIoDecodeMemIoResource(ptr ptr ptr ptr)
+@ stdcall RtlIoEncodeMemIoResource(ptr long int64 int64 int64 int64)
 @ stdcall RtlIpv4AddressToStringA(ptr ptr)
 @ stdcall RtlIpv4AddressToStringExA(ptr long ptr ptr)
 @ stdcall RtlIpv4AddressToStringExW(ptr long ptr ptr)
@@ -1186,11 +1261,12 @@
 @ stdcall RtlIpv6StringToAddressExW(wstr ptr ptr ptr)
 @ stdcall RtlIpv6StringToAddressW(wstr ptr ptr)
 @ stdcall RtlIsGenericTableEmpty(ptr)
-@ stub RtlIsGenericTableEmptyAvl
+@ stdcall RtlIsGenericTableEmptyAvl(ptr)
 @ stdcall RtlIsNameLegalDOS8Dot3(ptr ptr ptr)
 @ stdcall RtlIsNormalizedString(long wstr long ptr)
 @ stdcall RtlIsNtDdiVersionAvailable(long)
 @ stub RtlIsRangeAvailable
+@ stdcall RtlIsServicePackVersionInstalled(long)
 @ stub RtlIsValidOemCharacter
 @ stdcall -arch=win32 -ret64 RtlLargeIntegerAdd(int64 int64)
 @ stdcall -arch=win32 -ret64 RtlLargeIntegerArithmeticShift(int64 long)
@@ -1212,7 +1288,8 @@
 @ stdcall RtlLookupElementGenericTable(ptr ptr)
 @ stdcall RtlLookupElementGenericTableAvl(ptr ptr)
 @ stub RtlLookupElementGenericTableFull
-@ stub RtlLookupElementGenericTableFullAvl
+@ stdcall RtlLookupElementGenericTableFullAvl(ptr ptr ptr ptr)
+@ stdcall RtlLookupFirstMatchingElementGenericTableAvl(ptr ptr ptr)
 @ stdcall -arch=!i386 RtlLookupFunctionEntry(long ptr ptr)
 @ stdcall RtlMapGenericMask(ptr ptr)
 @ stub RtlMapSecurityErrorToNtStatus
@@ -1228,6 +1305,7 @@
 @ stdcall RtlNumberGenericTableElementsAvl(ptr)
 @ stdcall RtlNumberOfClearBits(ptr)
 @ stdcall RtlNumberOfSetBits(ptr)
+@ stdcall RtlNumberOfSetBitsUlongPtr(long)
 @ stub RtlOemStringToCountedUnicodeString
 @ stdcall RtlOemStringToUnicodeSize(ptr)
 @ stdcall RtlOemStringToUnicodeString(ptr ptr long)
@@ -1346,7 +1424,7 @@
 @ stub SeAuditingHardLinkEvents
 @ stub SeAuditingHardLinkEventsWithContext
 @ stub SeCaptureSecurityDescriptor
-@ stub SeCaptureSubjectContext
+@ stdcall SeCaptureSubjectContext(ptr)
 @ stub SeCloseObjectAuditAlarm
 @ stub SeCreateAccessState
 @ stub SeCreateClientSecurity
@@ -1373,7 +1451,7 @@
 @ stub SeQuerySessionIdToken
 @ stub SeRegisterLogonSessionTerminatedRoutine
 @ stub SeReleaseSecurityDescriptor
-@ stub SeReleaseSubjectContext
+@ stdcall SeReleaseSubjectContext(ptr)
 @ stub SeSetAccessStateGenericMapping
 @ stub SeSetSecurityDescriptorInfo
 @ stub SeSetSecurityDescriptorInfoEx
@@ -1384,7 +1462,7 @@
 @ stub SeTokenIsRestricted
 @ stub SeTokenIsWriteRestricted
 @ extern SeTokenObjectType
-@ stub SeTokenType
+@ stdcall SeTokenType(ptr)
 @ stub SeUnlockSubjectContext
 @ stub SeUnregisterLogonSessionTerminatedRoutine
 @ stub SeValidSecurityDescriptor
