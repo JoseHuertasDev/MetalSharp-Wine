@@ -50,13 +50,29 @@ static bool ProtIsWritable(ULONG Prot) {
   return (Prot & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 
-// Themida keeps data that its protected code writes, and passes to system calls, on the same writable pages as that
-// code. System calls fail rather than fault when they write to a trapped page, so code on these pages is validated
-// inline instead.
+static bool EqualsIgnoreCaseASCII(std::string_view A, std::string_view B) {
+  if (A.size() != B.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < A.size(); ++i) {
+    const auto CA = static_cast<unsigned char>(A[i]);
+    const auto CB = static_cast<unsigned char>(B[i]);
+    const auto LA = (CA >= 'A' && CA <= 'Z') ? static_cast<unsigned char>(CA + ('a' - 'A')) : CA;
+    const auto LB = (CB >= 'A' && CB <= 'Z') ? static_cast<unsigned char>(CB + ('a' - 'A')) : CB;
+    if (LA != LB) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Themida and WinLicense keep data that their protected code writes, and pass to system calls, on the same writable
+// pages as that code. System calls fail rather than fault when they write to a trapped page, so code on these pages is
+// validated inline instead.
 static bool IsInlineSMCCheckSection(const IMAGE_SECTION_HEADER& Section) {
   const std::string_view Name(reinterpret_cast<const char*>(Section.Name),
                               strnlen(reinterpret_cast<const char*>(Section.Name), IMAGE_SIZEOF_SHORT_NAME));
-  return Name == ".themida";
+  return EqualsIgnoreCaseASCII(Name, ".themida") || EqualsIgnoreCaseASCII(Name, ".winlice") || EqualsIgnoreCaseASCII(Name, ".oreans");
 }
 
 bool InvalidationTracker::InsertIfExecutableLocked(FEXCore::IntervalList<uint64_t>::Interval ProtInterval, ULONG Prot) {
@@ -161,22 +177,6 @@ void InvalidationTracker::HandleProcessExecuteFlagsChange(ULONG Flags) {
   InvalidateIntervalInternalLocked(0, std::numeric_limits<uint64_t>::max());
 }
 
-static bool EqualsIgnoreCaseASCII(std::string_view A, std::string_view B) {
-  if (A.size() != B.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < A.size(); ++i) {
-    const auto CA = static_cast<unsigned char>(A[i]);
-    const auto CB = static_cast<unsigned char>(B[i]);
-    const auto LA = (CA >= 'A' && CA <= 'Z') ? static_cast<unsigned char>(CA + ('a' - 'A')) : CA;
-    const auto LB = (CB >= 'A' && CB <= 'Z') ? static_cast<unsigned char>(CB + ('a' - 'A')) : CB;
-    if (LA != LB) {
-      return false;
-    }
-  }
-  return true;
-}
-
 static bool IsMonoRuntimeImage(std::string_view Name) {
   static constexpr std::array<std::string_view, 6> MonoImages {
     "mono-2.0-bdwgc.dll",
@@ -201,22 +201,27 @@ void InvalidationTracker::HandleImageMap(std::string_view Name, uint64_t Address
   uint64_t LastExecutableSectionEnd = 0;
 
   for (auto* Section = SectionsBegin; Section != SectionsEnd; Section++) {
-    if (Section->Characteristics & IMAGE_SCN_MEM_EXECUTE) {
+    uint64_t SectionBase = Address + Section->VirtualAddress;
+    uint64_t SectionEnd = SectionBase + Section->Misc.VirtualSize;
+    const bool InlineSMC = SectionEnd > SectionBase && IsInlineSMCCheckSection(*Section);
+    if ((Section->Characteristics & IMAGE_SCN_MEM_EXECUTE) || InlineSMC) {
       std::unique_lock Lock(IntervalsLock);
 
-      uint64_t SectionBase = Address + Section->VirtualAddress;
-      uint64_t SectionEnd = SectionBase + Section->Misc.VirtualSize;
-      XIntervals.Insert({SectionBase, SectionEnd});
-      LastExecutableSectionEnd = std::max(LastExecutableSectionEnd, SectionEnd);
-      if (Section->Characteristics & IMAGE_SCN_MEM_WRITE) {
-        LogMan::Msg::DFmt("Add image SMC interval: {:X} - {:X}", SectionBase, SectionBase + Section->Misc.VirtualSize);
-        RWXIntervals.Insert({SectionBase, SectionBase + Section->Misc.VirtualSize});
-        if (IsInlineSMCCheckSection(*Section)) {
-          const auto InlineBase = SectionBase & FEXCore::Utils::FEX_PAGE_MASK;
-          const auto InlineEnd = FEXCore::AlignUp(SectionEnd, FEXCore::Utils::FEX_PAGE_SIZE);
-          LogMan::Msg::DFmt("Add inline SMC check interval: {:X} - {:X}", InlineBase, InlineEnd);
-          InlineSMCIntervals.Insert({InlineBase, InlineEnd});
+      if (Section->Characteristics & IMAGE_SCN_MEM_EXECUTE) {
+        XIntervals.Insert({SectionBase, SectionEnd});
+        LastExecutableSectionEnd = std::max(LastExecutableSectionEnd, SectionEnd);
+        if (Section->Characteristics & IMAGE_SCN_MEM_WRITE) {
+          LogMan::Msg::DFmt("Add image SMC interval: {:X} - {:X}", SectionBase, SectionEnd);
+          RWXIntervals.Insert({SectionBase, SectionEnd});
         }
+      }
+      if (InlineSMC) {
+        // Track the section even if IMAGE_SCN_MEM_WRITE isn't set statically in the PE header:
+        // WinLicense maps `.winlice` RX and upgrades it to RWX via VirtualProtect at runtime.
+        const auto InlineBase = SectionBase & FEXCore::Utils::FEX_PAGE_MASK;
+        const auto InlineEnd = FEXCore::AlignUp(SectionEnd, FEXCore::Utils::FEX_PAGE_SIZE);
+        LogMan::Msg::DFmt("Add inline SMC check interval: {:X} - {:X}", InlineBase, InlineEnd);
+        InlineSMCIntervals.Insert({InlineBase, InlineEnd});
       }
     }
   }
