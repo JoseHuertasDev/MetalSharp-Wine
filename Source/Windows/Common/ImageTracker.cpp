@@ -70,6 +70,21 @@ bool IsCHPEOrARM64Image(HMODULE Module, ArchImageNtHeaders* Nt) {
   return false;
 }
 
+bool IsPackedPEImage(const ArchImageNtHeaders* Nt) {
+  if (!Nt) {
+    return false;
+  }
+  const auto* Sections = IMAGE_FIRST_SECTION(Nt);
+  const auto NumSections = Nt->FileHeader.NumberOfSections;
+  for (WORD i = 0; i < NumSections; ++i) {
+    const auto& Sec = Sections[i];
+    if ((Sec.Characteristics & IMAGE_SCN_MEM_EXECUTE) && Sec.Misc.VirtualSize > 0 && Sec.SizeOfRawData == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void LoadImageVolatileMetadata(fextl::set<uint64_t>& VolatileInstructions, FEXCore::IntervalList<uint64_t>& VolatileValidRanges,
                                       HMODULE Module, ArchImageNtHeaders* Nt, uint64_t Address, uint64_t EndAddress) {
   ULONG Size;
@@ -160,7 +175,7 @@ FEXCore::ExecutableFileSectionInfo ImageTracker::HandleImageMap(std::string_view
   const fextl::string ModuleName {BaseName(Path)};
   const auto Module = reinterpret_cast<HMODULE>(Address);
   auto* Nt = reinterpret_cast<ArchImageNtHeaders*>(RtlImageNtHeader(Module));
-  const bool HybridCHPE = IsCHPEOrARM64Image(Module, Nt);
+  const bool HybridCHPE = IsCHPEOrARM64Image(Module, Nt) || IsPackedPEImage(Nt);
   MappedImageInfo* ImageInfo = nullptr;
   {
     auto Relocations = [&]() {
@@ -209,7 +224,7 @@ FEXCore::ExecutableFileSectionInfo ImageTracker::HandleImageMap(std::string_view
         LoadAOTImages(*ImageInfo);
       }
 
-      auto AOTImage = AOTImages.find(ID);
+      auto AOTImage = AOTImages.find(Address);
       if (AOTImage != AOTImages.end() && AOTImage->second.CacheFile) {
         CTX.GetCodeCache().EnableLoadedSection(nullptr, *AOTImage->second.CacheFile, ImageInfo->SectionInfo);
       }
@@ -249,9 +264,7 @@ void ImageTracker::HandleImageUnmap(uint64_t Address, uint64_t Size) {
 
   std::unique_lock Lk {ImagesLock};
   if (auto It = MappedImages.find(Address); It != MappedImages.end()) {
-    const auto ID = FEXCore::CodeMap::GetBaseFilename(It->second.Info, false);
-    if (auto AOTIt = AOTImages.find(ID); AOTIt != AOTImages.end() && AOTIt->second.CacheFile &&
-        AOTIt->second.CacheFile->GuestBase == Address) {
+    if (auto AOTIt = AOTImages.find(Address); AOTIt != AOTImages.end() && AOTIt->second.CacheFile) {
       void* MappedFileBase = AOTIt->second.CacheFile->MappedFile.data();
       AOTImages.erase(AOTIt);
       if (MappedFileBase) {
@@ -290,6 +303,11 @@ void ImageTracker::LoadAOTImages(MappedImageInfo& ImageInfo) {
     return;
   }
 
+  const uint64_t Address = ImageInfo.SectionInfo.FileStartVA;
+  if (AOTImages.contains(Address)) {
+    return;
+  }
+
   auto ID = FEXCore::CodeMap::GetBaseFilename(ImageInfo.Info, false);
   const uint64_t CodeCacheConfigId = CTX.GetCodeCache().GetConfigId();
   const auto AnsiPath = fmt::format("\\??\\{}cache\\{}-{:016x}", GetNormalizedCacheDir(), ID, CodeCacheConfigId);
@@ -313,8 +331,8 @@ void ImageTracker::LoadAOTImages(MappedImageInfo& ImageInfo) {
         auto MappedCache = CTX.GetCodeCache().LoadCache(CacheSpan, ImageInfo.Info, ImageInfo.SectionInfo.FileStartVA);
         if (MappedCache) {
           CTX.GetCodeCache().RegisterMappedCodeBuffer(*MappedCache);
-          AOTImages[ID] = {.CacheFile = std::move(MappedCache)};
-          LogMan::Msg::IFmt("Loaded cache: {}", ID);
+          AOTImages.emplace(Address, AOTImageInfo {.CacheFile = std::move(MappedCache)});
+          LogMan::Msg::IFmt("Loaded cache: {} @ {:X}", ID, Address);
         } else {
           NtUnmapViewOfSection(NtCurrentProcess(), LoadAddress);
           LogMan::Msg::EFmt("Failed to load cache: {}", ID);
