@@ -281,6 +281,9 @@ static inline BOOL stage_manager_enabled(void)
 
     WineMetalView *_metalView;
     NSMutableDictionary<NSNumber*, CALayerHost*>* _caLayerHosts;
+    CALayer *_childOverlayLayer;
+    CAShapeLayer *_childOverlayMask;
+    BOOL _hasChildOverlay;
 @public
     void *d3dmetal_client_surface;
 }
@@ -298,6 +301,8 @@ static inline BOOL stage_manager_enabled(void)
     - (void) addCALayerHostViewWithContextId:(CAContextID)contextId;
     - (void) removeCALayerHostView:(CAContextID)contextId;
     - (void) setRemoteChildHost:(CAContextID)contextId frame:(CGRect)frame visible:(BOOL)visible;
+    - (void) setChildOverlayPath:(CGPathRef)path;
+    - (void) updateChildOverlayLayer;
 
 @end
 
@@ -409,6 +414,9 @@ static inline BOOL stage_manager_enabled(void)
         [glContexts release];
         [pendingGlContexts release];
         [_caLayerHosts release];
+        [_childOverlayLayer removeFromSuperlayer];
+        [_childOverlayLayer release];
+        [_childOverlayMask release];
         [_ioSurface release];
         [super dealloc];
     }
@@ -460,6 +468,65 @@ static inline BOOL stage_manager_enabled(void)
         [surface retain];
         [_ioSurface release];
         _ioSurface = surface;
+        if (_hasChildOverlay)
+            [self updateChildOverlayLayer];
+    }
+
+    - (void) updateChildOverlayLayer
+    {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (!_hasChildOverlay || !_ioSurface)
+        {
+            if (_childOverlayLayer)
+                _childOverlayLayer.hidden = YES;
+        }
+        else
+        {
+            CGFloat scale = retina_on ? 2.0 : 1.0;
+            CGFloat w = IOSurfaceGetWidth((IOSurfaceRef)_ioSurface) / scale;
+            CGFloat h = IOSurfaceGetHeight((IOSurfaceRef)_ioSurface) / scale;
+
+            if (!_childOverlayLayer)
+            {
+                _childOverlayLayer = [[CALayer alloc] init];
+                _childOverlayLayer.anchorPoint = CGPointZero;
+                _childOverlayLayer.position = CGPointZero;
+                _childOverlayLayer.zPosition = 0.5;
+                _childOverlayLayer.contentsGravity = kCAGravityResize;
+                _childOverlayLayer.minificationFilter = kCAFilterLinear;
+                _childOverlayLayer.magnificationFilter = kCAFilterLinear;
+                _childOverlayLayer.masksToBounds = YES;
+                [self.layer addSublayer:_childOverlayLayer];
+            }
+            _childOverlayLayer.frame = CGRectMake(0, 0, w, h);
+            _childOverlayLayer.contentsScale = scale;
+            _childOverlayLayer.contents = _ioSurface;
+            _childOverlayLayer.mask = _childOverlayMask;
+            _childOverlayLayer.hidden = NO;
+        }
+        [CATransaction commit];
+    }
+
+    - (void) setChildOverlayPath:(CGPathRef)path
+    {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (path)
+        {
+            if (!_childOverlayMask)
+                _childOverlayMask = [[CAShapeLayer alloc] init];
+            _childOverlayMask.path = path;
+            _hasChildOverlay = YES;
+        }
+        else
+        {
+            _hasChildOverlay = NO;
+            if (_childOverlayMask)
+                _childOverlayMask.path = NULL;
+        }
+        [self updateChildOverlayLayer];
+        [CATransaction commit];
     }
 
     - (void) setHasShape:(BOOL)has_shape
@@ -691,6 +758,9 @@ static inline BOOL stage_manager_enabled(void)
 
         for (CALayerHost* host in [_caLayerHosts allValues])
             host.contentsScale = mode ? 2.0 : 1.0;
+
+        if (_hasChildOverlay)
+            [self updateChildOverlayLayer];
 
         [super setRetinaMode:mode];
     }
@@ -3540,6 +3610,40 @@ void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rec
         [view setNeedsDisplayInRect:NSRectFromCGRect(cgrect_mac_from_win(dirty))];
 
         [surface release];
+    });
+}
+}
+
+void macdrv_window_set_gdi_child_overlay(WineWindow *window, const CGRect *rects, int count)
+{
+@autoreleasepool
+{
+    CGRect *rects_copy = NULL;
+    if (rects && count > 0)
+    {
+        rects_copy = malloc(count * sizeof(CGRect));
+        if (!rects_copy) return;
+        memcpy(rects_copy, rects, count * sizeof(CGRect));
+    }
+
+    OnMainThreadAsync(^{
+        NSView *content_view = [window contentView];
+        if ([content_view isKindOfClass:[WineContentView class]])
+        {
+            if (rects_copy && count > 0)
+            {
+                CGMutablePathRef path = CGPathCreateMutable();
+                for (int i = 0; i < count; i++)
+                    CGPathAddRect(path, NULL, cgrect_mac_from_win(rects_copy[i]));
+                [(WineContentView*)content_view setChildOverlayPath:path];
+                CGPathRelease(path);
+            }
+            else
+            {
+                [(WineContentView*)content_view setChildOverlayPath:NULL];
+            }
+        }
+        free(rects_copy);
     });
 }
 }

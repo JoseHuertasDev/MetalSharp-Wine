@@ -553,6 +553,7 @@ extern void macdrv_set_cocoa_window_frame(WineWindow *window, const CGRect* new_
 extern void macdrv_get_cocoa_window_frame(WineWindow *window, CGRect* out_frame);
 extern void macdrv_set_cocoa_parent_window(WineWindow *window, WineWindow *parent);
 extern void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rect, CGRect dirty);
+extern void macdrv_window_set_gdi_child_overlay(WineWindow *window, const CGRect *rects, int count);
 extern void macdrv_window_shape_changed(WineWindow *window, bool has_shape);
 extern void macdrv_set_window_shape(WineWindow *window, const CGRect *rects, int count);
 extern void macdrv_set_window_alpha(WineWindow *window, CGFloat alpha);
