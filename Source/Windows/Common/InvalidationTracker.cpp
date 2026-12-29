@@ -8,6 +8,7 @@
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/Utils/GuestCodeRead.h>
 #include "InvalidationTracker.h"
 #include <array>
 #include <windef.h>
@@ -115,6 +116,8 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
     } else if (XIntervals.Intersect(ProtInterval)) {
       XIntervals.Remove(ProtInterval);
       RWXIntervals.Remove(ProtInterval);
+      InlineSMCIntervals.Remove(ProtInterval);
+      ClearRWXPageFaultCountsLocked(AlignedBase, AlignedBase + AlignedSize);
       if (DEPDisabled) {
         DEPPromotedIntervals.Remove(ProtInterval);
       }
@@ -232,10 +235,12 @@ void InvalidationTracker::HandleImageMap(std::string_view Name, uint64_t Address
     FEX_CONFIG_OPT(Multiblock, MULTIBLOCK);
     if (Multiblock && MaxInst() >= 500) {
       // Require these settings to ensure we can safely hook all SMC sites in a single block
-      CTX.MarkMonoDetected();
-      MonoBackpatcherDetectionPending = true;
+      std::scoped_lock CodeLock(CTX.GetCodeInvalidationMutex());
+      std::unique_lock Lock(IntervalsLock);
       MonoBase = Address;
       MonoEnd = LastExecutableSectionEnd;
+      MonoBackpatcherDetectionPending = true;
+      CTX.MarkMonoDetected();
     } else {
       LogMan::Msg::IFmt("Not applying mono hacks, Multiblock with MaxInst >= 500 required");
     }
@@ -585,12 +590,12 @@ FEXCore::HLE::ExecutableRangeInfo InvalidationTracker::ClipToInlineSMCIntervals(
   if (InlineResult.Enclosed && Range.Writable) {
     const auto ClippedBase = std::max(Range.Base, InlineResult.Interval.Offset);
     const auto ClippedEnd = std::min(End, InlineResult.Interval.End);
-    return {ClippedBase, ClippedEnd - ClippedBase, true, true};
+    return {ClippedBase, ClippedEnd - ClippedBase, true, Range.Validate, true};
   }
 
   // A non-writable range may begin below writable pages that precede Address, so start at Address.
   const auto ClippedEnd = (!InlineResult.Enclosed && InlineResult.Size) ? std::min(End, Address + InlineResult.Size) : End;
-  return {Address, ClippedEnd - Address, Range.Writable};
+  return {Address, ClippedEnd - Address, Range.Writable, Range.Validate, false};
 }
 
 void InvalidationTracker::HandleDataSectionMap(HANDLE Section, uint64_t Address, uint64_t Size, uint64_t Offset) {
@@ -662,7 +667,16 @@ void InvalidationTracker::HandleDataSectionUnmap(uint64_t Address) {
 }
 
 void InvalidationTracker::DetectMonoBackpatcherBlock(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPc) {
-  if (!MonoBackpatcherDetectionPending) {
+  bool Pending = false;
+  uint64_t Base = 0;
+  uint64_t End = 0;
+  {
+    std::shared_lock Lock(IntervalsLock);
+    Pending = MonoBackpatcherDetectionPending;
+    Base = MonoBase;
+    End = MonoEnd;
+  }
+  if (!Pending) {
     return;
   }
 
@@ -671,13 +685,23 @@ void InvalidationTracker::DetectMonoBackpatcherBlock(FEXCore::Core::InternalThre
   }
 
   uint64_t RIP = CTX.RestoreRIPFromHostPC(Thread, HostPc);
-  if (!RIP || RIP < MonoBase || RIP >= MonoEnd) {
+  if (!RIP || RIP < Base || RIP >= End) {
     return;
   }
 
   static constexpr uint8_t XChgOp = 0x87;
-  if (*reinterpret_cast<uint8_t*>(RIP) != XChgOp && *reinterpret_cast<uint8_t*>(RIP + 1) != XChgOp) {
+  uint8_t Bytes[2] {};
+  if (!FEXCore::GuestCodeRead::Read(Bytes, reinterpret_cast<const void*>(RIP), sizeof(Bytes)) ||
+      (Bytes[0] != XChgOp && Bytes[1] != XChgOp)) {
     return;
+  }
+
+  {
+    std::unique_lock Lock(IntervalsLock);
+    if (!MonoBackpatcherDetectionPending) {
+      return;
+    }
+    MonoBackpatcherDetectionPending = false;
   }
 
   uint64_t BlockEntry = CTX.GetGuestBlockEntry(Thread, HostPc);
