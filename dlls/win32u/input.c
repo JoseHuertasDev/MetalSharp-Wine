@@ -903,7 +903,16 @@ SHORT WINAPI NtUserGetAsyncKeyState( INT key )
 
     if (key < 0 || key >= 256) return 0;
 
-    check_for_events( QS_ALLINPUT );
+    {
+        static DWORD last_event_check;
+        DWORD now = NtGetTickCount();
+        DWORD prev = __atomic_load_n( &last_event_check, __ATOMIC_RELAXED );
+        if (now - prev >= 2)
+        {
+            __atomic_store_n( &last_event_check, now, __ATOMIC_RELAXED );
+            check_for_events( QS_ALLINPUT );
+        }
+    }
 
     while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
         state = desktop_shm->keystate[key];

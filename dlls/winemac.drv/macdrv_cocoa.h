@@ -415,6 +415,7 @@ typedef struct macdrv_event {
             WineStatusItem     *item;
             int                 button;
             bool                down;
+            bool                restore;
             int                 count;
             int                 x;
             int                 y;
@@ -553,6 +554,7 @@ extern void macdrv_set_cocoa_window_frame(WineWindow *window, const CGRect* new_
 extern void macdrv_get_cocoa_window_frame(WineWindow *window, CGRect* out_frame);
 extern void macdrv_set_cocoa_parent_window(WineWindow *window, WineWindow *parent);
 extern void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rect, CGRect dirty);
+extern void macdrv_window_set_gdi_child_overlay(WineWindow *window, const CGRect *rects, int count);
 extern void macdrv_window_shape_changed(WineWindow *window, bool has_shape);
 extern void macdrv_set_window_shape(WineWindow *window, const CGRect *rects, int count);
 extern void macdrv_set_window_alpha(WineWindow *window, CGFloat alpha);
@@ -629,7 +631,9 @@ extern void macdrv_flush_opengl_context(WineOpenGLContext *context);
 
 
 /* systray / status item */
-extern WineStatusItem *macdrv_create_status_item(WineEventQueue *queue);
+extern WineStatusItem *macdrv_create_status_item(WineEventQueue *queue, int owner_pid);
+extern void macdrv_activate_status_item(WineStatusItem *item);
+extern void macdrv_reopen_status_item_host(WineStatusItem *item, int host_pid);
 extern void macdrv_destroy_status_item(WineStatusItem *item);
 extern void macdrv_set_status_item_image(WineStatusItem *item, CGImageRef cgimage);
 extern void macdrv_set_status_item_tooltip(WineStatusItem *item, CFStringRef cftip);

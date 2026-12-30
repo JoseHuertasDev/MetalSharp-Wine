@@ -470,22 +470,37 @@ void FASTCALL KeReleaseGuardedMutex(PKGUARDED_MUTEX mutex)
     /* FIXME: Leave Guarded Region */
 }
 
-static void CALLBACK ke_timer_complete_proc(PTP_CALLBACK_INSTANCE instance, void *timer_, PTP_TIMER tp_timer)
+struct timer_entry
 {
-    KTIMER *timer = timer_;
-    KDPC *dpc = timer->Dpc;
+    KTIMER *owner;
+    TP_TIMER *pool;
+};
 
-    TRACE("instance %p, timer %p, tp_timer %p.\n", instance, timer, tp_timer);
+static void CALLBACK ke_timer_complete_proc( TP_CALLBACK_INSTANCE *instance, void *context, TP_TIMER *pool )
+{
+    struct timer_entry *entry = context;
+    LARGE_INTEGER now;
+    KTIMER *timer;
 
-    if (dpc && dpc->DeferredRoutine)
-    {
-        TRACE("Calling dpc->DeferredRoutine %p, dpc->DeferredContext %p.\n", dpc->DeferredRoutine, dpc->DeferredContext);
-        dpc->DeferredRoutine(dpc, dpc->DeferredContext, dpc->SystemArgument1, dpc->SystemArgument2);
-    }
     EnterCriticalSection( &sync_cs );
-    timer->Header.SignalState = TRUE;
-    if (timer->Header.WaitListHead.Blink)
-        SetEvent(timer->Header.WaitListHead.Blink);
+    /* Cancellation can detach this entry before a pending callback starts. */
+    if ((timer = entry->owner))
+    {
+        if (!timer->Period)
+        {
+            timer->Header.Inserted = FALSE;
+            timer->TimerListEntry.Blink = NULL;
+            CloseThreadpoolTimer( pool );
+            free( entry );
+        }
+        timer->Header.SignalState = TRUE;
+        if (timer->Dpc)
+        {
+            NtQuerySystemTime( &now );
+            KeInsertQueueDpc( timer->Dpc, ULongToPtr( now.LowPart ), ULongToPtr( now.HighPart ) );
+        }
+        if (timer->Header.WaitListHead.Blink) SetEvent( timer->Header.WaitListHead.Blink );
+    }
     LeaveCriticalSection( &sync_cs );
 }
 
@@ -517,67 +532,70 @@ void WINAPI KeInitializeTimer( KTIMER *timer )
  */
 BOOLEAN WINAPI KeSetTimerEx( KTIMER *timer, LARGE_INTEGER duetime, LONG period, KDPC *dpc )
 {
-    BOOL ret;
+    return KeSetCoalescableTimer( timer, duetime, period, 0, dpc );
+}
 
-    TRACE("timer %p, duetime %s, period %ld, dpc %p.\n",
-        timer, wine_dbgstr_longlong(duetime.QuadPart), period, dpc);
+static struct timer_entry *detach_timer( KTIMER *timer )
+{
+    struct timer_entry *entry = (void *)timer->TimerListEntry.Blink;
 
+    if (entry)
+    {
+        entry->owner = NULL;
+        SetThreadpoolTimer( entry->pool, NULL, 0, 0 );
+        timer->TimerListEntry.Blink = NULL;
+        timer->Header.Inserted = FALSE;
+    }
+    return entry;
+}
+
+static void release_timer( struct timer_entry *entry )
+{
+    /* A callback can be waiting on sync_cs. Do not wait with it held. */
+    if (!entry) return;
+    WaitForThreadpoolTimerCallbacks( entry->pool, TRUE );
+    CloseThreadpoolTimer( entry->pool );
+    free( entry );
+}
+
+BOOLEAN WINAPI KeSetCoalescableTimer( KTIMER *timer, LARGE_INTEGER duetime, ULONG period, ULONG delay, KDPC *dpc )
+{
+    struct timer_entry *entry, *old;
+    BOOLEAN inserted;
+
+    if (!(entry = malloc( sizeof(*entry) ))) return FALSE;
+    entry->owner = timer;
+    if (!(entry->pool = CreateThreadpoolTimer( ke_timer_complete_proc, entry, NULL )))
+    {
+        free( entry );
+        return FALSE;
+    }
     EnterCriticalSection( &sync_cs );
-
-    if ((ret = timer->Header.Inserted))
-        KeCancelTimer(timer);
-
+    inserted = timer->Header.Inserted;
+    old = detach_timer( timer );
+    timer->TimerListEntry.Blink = (void *)entry;
     timer->Header.Inserted = TRUE;
-
-    if (!timer->TimerListEntry.Blink)
-        timer->TimerListEntry.Blink = (void *)CreateThreadpoolTimer(ke_timer_complete_proc, timer, NULL);
-
-    if (!timer->TimerListEntry.Blink)
-        ERR("Could not create thread pool timer.\n");
-
+    timer->Header.SignalState = FALSE;
+    if (timer->Header.WaitListHead.Blink) ResetEvent( timer->Header.WaitListHead.Blink );
     timer->DueTime.QuadPart = duetime.QuadPart;
     timer->Period = period;
     timer->Dpc = dpc;
-
-    SetThreadpoolTimer((TP_TIMER *)timer->TimerListEntry.Blink, (FILETIME *)&duetime, period, 0);
+    SetThreadpoolTimer( entry->pool, (FILETIME *)&duetime, period, delay );
     LeaveCriticalSection( &sync_cs );
-
-    return ret;
+    release_timer( old );
+    return inserted;
 }
 
 BOOLEAN WINAPI KeCancelTimer( KTIMER *timer )
 {
-    BOOL ret;
-
-    TRACE("timer %p.\n", timer);
+    struct timer_entry *entry;
 
     EnterCriticalSection( &sync_cs );
-    if (timer->TimerListEntry.Blink)
-    {
-        SetThreadpoolTimer((TP_TIMER *)timer->TimerListEntry.Blink, NULL, 0, 0);
-
-        LeaveCriticalSection( &sync_cs );
-        WaitForThreadpoolTimerCallbacks((TP_TIMER *)timer->TimerListEntry.Blink, TRUE);
-        EnterCriticalSection( &sync_cs );
-
-        if (timer->TimerListEntry.Blink)
-        {
-            CloseThreadpoolTimer((TP_TIMER *)timer->TimerListEntry.Blink);
-            timer->TimerListEntry.Blink = NULL;
-        }
-    }
-    timer->Header.SignalState = FALSE;
-    if (timer->Header.WaitListHead.Blink && !*((ULONG_PTR *)&timer->Header.WaitListHead.Flink))
-    {
-        CloseHandle(timer->Header.WaitListHead.Blink);
-        timer->Header.WaitListHead.Blink = NULL;
-    }
-
-    ret = timer->Header.Inserted;
-    timer->Header.Inserted = FALSE;
+    entry = detach_timer( timer );
     LeaveCriticalSection( &sync_cs );
-
-    return ret;
+    if (!entry) return FALSE;
+    release_timer( entry );
+    return TRUE;
 }
 
 /***********************************************************************
@@ -615,6 +633,78 @@ void WINAPI KeReleaseSpinLockFromDpcLevel( KSPIN_LOCK *lock )
 {
     TRACE("lock %p.\n", lock);
     InterlockedExchangePointer( (void **)lock, 0 );
+}
+
+/* Keep the entire state in the caller's 32-bit lock. A writer reserves the
+ * high bit before waiting for existing readers to drain, blocking new readers. */
+#define EX_WRITER ((LONG)0x80000000)
+
+void WINAPI ExAcquireSpinLockExclusiveAtDpcLevel( EX_SPIN_LOCK *lock )
+{
+    LONG state;
+
+    for (;;)
+    {
+        state = InterlockedCompareExchange( lock, 0, 0 );
+        if (!(state & EX_WRITER) && InterlockedCompareExchange( lock, state | EX_WRITER, state ) == state)
+            break;
+        YieldProcessor();
+    }
+    while (InterlockedCompareExchange( lock, 0, 0 ) != EX_WRITER) YieldProcessor();
+}
+
+void WINAPI ExAcquireSpinLockSharedAtDpcLevel( EX_SPIN_LOCK *lock )
+{
+    LONG state;
+
+    for (;;)
+    {
+        state = InterlockedCompareExchange( lock, 0, 0 );
+        if (!(state & EX_WRITER) && state < MAXLONG && InterlockedCompareExchange( lock, state + 1, state ) == state)
+            return;
+        YieldProcessor();
+    }
+}
+
+BOOLEAN WINAPI ExTryConvertSharedSpinLockExclusive( EX_SPIN_LOCK *lock )
+{
+    return InterlockedCompareExchange( lock, EX_WRITER, 1 ) == 1;
+}
+
+void WINAPI ExReleaseSpinLockExclusiveFromDpcLevel( EX_SPIN_LOCK *lock )
+{
+    InterlockedExchange( lock, 0 );
+}
+
+void WINAPI ExReleaseSpinLockSharedFromDpcLevel( EX_SPIN_LOCK *lock )
+{
+    InterlockedDecrement( lock );
+}
+
+KIRQL WINAPI ExAcquireSpinLockExclusive( EX_SPIN_LOCK *lock )
+{
+    KIRQL old = KeRaiseIrqlToDpcLevel();
+    ExAcquireSpinLockExclusiveAtDpcLevel( lock );
+    return old;
+}
+
+KIRQL WINAPI ExAcquireSpinLockShared( EX_SPIN_LOCK *lock )
+{
+    KIRQL old = KeRaiseIrqlToDpcLevel();
+    ExAcquireSpinLockSharedAtDpcLevel( lock );
+    return old;
+}
+
+void WINAPI ExReleaseSpinLockExclusive( EX_SPIN_LOCK *lock, KIRQL level )
+{
+    ExReleaseSpinLockExclusiveFromDpcLevel( lock );
+    KeLowerIrql( level );
+}
+
+void WINAPI ExReleaseSpinLockShared( EX_SPIN_LOCK *lock, KIRQL level )
+{
+    ExReleaseSpinLockSharedFromDpcLevel( lock );
+    KeLowerIrql( level );
 }
 
 #define QUEUED_SPINLOCK_OWNED   0x2
@@ -682,6 +772,7 @@ void WINAPI KeReleaseSpinLock( KSPIN_LOCK *lock, KIRQL irql )
 {
     TRACE("lock %p, irql %u.\n", lock, irql);
     KeReleaseSpinLockFromDpcLevel( lock );
+    KeLowerIrql( irql );
 }
 
 /***********************************************************************
@@ -689,9 +780,29 @@ void WINAPI KeReleaseSpinLock( KSPIN_LOCK *lock, KIRQL irql )
  */
 KIRQL WINAPI KeAcquireSpinLockRaiseToDpc( KSPIN_LOCK *lock )
 {
-    TRACE("lock %p.\n", lock);
+    KIRQL old = KeRaiseIrqlToDpcLevel();
+
     KeAcquireSpinLockAtDpcLevel( lock );
-    return 0;
+    return old;
+}
+
+KIRQL FASTCALL KeAcquireSpinLockForDpc( KSPIN_LOCK *lock )
+{
+    KIRQL old = KeGetCurrentIrql();
+
+    if (old < DISPATCH_LEVEL) return KeAcquireSpinLockRaiseToDpc( lock );
+    KeAcquireSpinLockAtDpcLevel( lock );
+    return old;
+}
+
+BOOLEAN FASTCALL KeTestSpinLock( KSPIN_LOCK *lock )
+{
+    return !InterlockedCompareExchangePointer( (void **)lock, NULL, NULL );
+}
+
+BOOLEAN FASTCALL KeTryToAcquireSpinLockAtDpcLevel( KSPIN_LOCK *lock )
+{
+    return !InterlockedCompareExchangePointer( (void **)lock, (void *)1, NULL );
 }
 
 /***********************************************************************
@@ -700,6 +811,14 @@ KIRQL WINAPI KeAcquireSpinLockRaiseToDpc( KSPIN_LOCK *lock )
 void WINAPI KeAcquireInStackQueuedSpinLock( KSPIN_LOCK *lock, KLOCK_QUEUE_HANDLE *queue )
 {
     TRACE("lock %p, queue %p.\n", lock, queue);
+    queue->OldIrql = KeRaiseIrqlToDpcLevel();
+    KeAcquireInStackQueuedSpinLockAtDpcLevel( lock, queue );
+}
+
+void FASTCALL KeAcquireInStackQueuedSpinLockForDpc( KSPIN_LOCK *lock, KLOCK_QUEUE_HANDLE *queue )
+{
+    queue->OldIrql = KeGetCurrentIrql();
+    if (queue->OldIrql < DISPATCH_LEVEL) KeRaiseIrqlToDpcLevel();
     KeAcquireInStackQueuedSpinLockAtDpcLevel( lock, queue );
 }
 
@@ -710,6 +829,25 @@ void WINAPI KeReleaseInStackQueuedSpinLock( KLOCK_QUEUE_HANDLE *queue )
 {
     TRACE("queue %p.\n", queue);
     KeReleaseInStackQueuedSpinLockFromDpcLevel( queue );
+    KeLowerIrql( queue->OldIrql );
+}
+
+/***********************************************************************
+ *           KeReleaseSpinLockForDpc (NTOSKRNL.EXE.@)
+ */
+void FASTCALL KeReleaseSpinLockForDpc( KSPIN_LOCK *lock, KIRQL old_irql )
+{
+    if (old_irql >= DISPATCH_LEVEL) KeReleaseSpinLockFromDpcLevel( lock );
+    else KeReleaseSpinLock( lock, old_irql );
+}
+
+/***********************************************************************
+ *           KeReleaseInStackQueuedSpinLockForDpc (NTOSKRNL.EXE.@)
+ */
+void FASTCALL KeReleaseInStackQueuedSpinLockForDpc( KLOCK_QUEUE_HANDLE *queue )
+{
+    if (queue->OldIrql >= DISPATCH_LEVEL) KeReleaseInStackQueuedSpinLockFromDpcLevel( queue );
+    else KeReleaseInStackQueuedSpinLock( queue );
 }
 #endif
 
@@ -872,7 +1010,11 @@ void FASTCALL ExAcquireFastMutexUnsafe( FAST_MUTEX *mutex )
 
     count = InterlockedDecrement( &mutex->Count );
     if (count < 0)
+    {
+        InterlockedIncrement( (LONG *)&mutex->Contention );
         KeWaitForSingleObject( &mutex->Event, Executive, KernelMode, FALSE, NULL );
+    }
+    mutex->Owner = KeGetCurrentThread();
 }
 
 /***********************************************************************
@@ -885,6 +1027,7 @@ void FASTCALL ExReleaseFastMutexUnsafe( FAST_MUTEX *mutex )
 
     TRACE("mutex %p.\n", mutex);
 
+    mutex->Owner = NULL;
     count = InterlockedIncrement( &mutex->Count );
     if (count < 1)
         KeSetEvent( &mutex->Event, IO_NO_INCREMENT, FALSE );
@@ -897,8 +1040,10 @@ void FASTCALL ExReleaseFastMutexUnsafe( FAST_MUTEX *mutex )
  */
 void WINAPI ExAcquireFastMutex( FAST_MUTEX *mutex )
 {
-    /* FIXME: lower IRQL */
+    KIRQL old = KfRaiseIrql( APC_LEVEL );
+
     ExAcquireFastMutexUnsafe( mutex );
+    mutex->OldIrql = old;
 }
 
 /***********************************************************************
@@ -906,8 +1051,10 @@ void WINAPI ExAcquireFastMutex( FAST_MUTEX *mutex )
  */
 void WINAPI ExReleaseFastMutex( FAST_MUTEX *mutex )
 {
+    KIRQL old = mutex->OldIrql;
+
     ExReleaseFastMutexUnsafe( mutex );
-    /* FIXME: restore IRQL */
+    KeLowerIrql( old );
 }
 
 #endif /* __i386__ */
@@ -1215,6 +1362,45 @@ BOOLEAN WINAPI ExAcquireSharedWaitForExclusive( ERESOURCE *resource, BOOLEAN wai
     return TRUE;
 }
 
+void WINAPI ExSetResourceOwnerPointerEx( ERESOURCE *resource, void *owner, ULONG flags )
+{
+    ERESOURCE_THREAD current = (ERESOURCE_THREAD)KeGetCurrentThread(), target = (ERESOURCE_THREAD)owner;
+    OWNER_ENTRY *entry, *existing = NULL;
+    ULONG i;
+    KIRQL irql;
+
+    if ((target & 3) != 3 || (flags & ~FLAG_OWNER_POINTER_IS_THREAD)) return;
+    KeAcquireSpinLock( &resource->SpinLock, &irql );
+    if (resource->Flag & ResourceOwnedExclusive)
+    {
+        if (resource->OwnerEntry.OwnerThread == current) resource->OwnerEntry.OwnerThread = target;
+    }
+    else
+    {
+        entry = NULL;
+        for (i = 0; i < resource->OwnerEntry.TableSize; ++i)
+        {
+            if (resource->OwnerTable[i].OwnerThread == current) entry = resource->OwnerTable + i;
+            if (resource->OwnerTable[i].OwnerThread == target) existing = resource->OwnerTable + i;
+        }
+        if (entry && entry->OwnerCount)
+        {
+            if (existing)
+            {
+                existing->OwnerCount += entry->OwnerCount;
+                entry->OwnerCount = 0;
+            }
+            else entry->OwnerThread = target;
+        }
+    }
+    KeReleaseSpinLock( &resource->SpinLock, irql );
+}
+
+void WINAPI ExSetResourceOwnerPointer( ERESOURCE *resource, void *owner )
+{
+    ExSetResourceOwnerPointerEx( resource, owner, 0 );
+}
+
 /***********************************************************************
  *           ExReleaseResourceForThreadLite   (NTOSKRNL.EXE.@)
  */
@@ -1241,6 +1427,7 @@ void WINAPI ExReleaseResourceForThreadLite( ERESOURCE *resource, ERESOURCE_THREA
         {
             ERR("Trying to release %p for thread %#Ix, but resource is exclusively owned by %#Ix.\n",
                     resource, thread, resource->OwnerEntry.OwnerThread);
+            KeReleaseSpinLock( &resource->SpinLock, irql );
             return;
         }
     }
@@ -1255,6 +1442,7 @@ void WINAPI ExReleaseResourceForThreadLite( ERESOURCE *resource, ERESOURCE_THREA
         else
         {
             ERR("Trying to release %p for thread %#Ix, but resource is not owned by that thread.\n", resource, thread);
+            KeReleaseSpinLock( &resource->SpinLock, irql );
             return;
         }
     }

@@ -646,11 +646,14 @@ static void queue_irp( struct device_file *file, const union irp_params *params,
     struct irp_call *irp = create_irp( file, params, async );
     if (!irp) return;
 
-    fd_queue_async( file->fd, async, ASYNC_TYPE_WAIT );
-    irp->async = (struct async *)grab_object( async );
+    if (async)
+    {
+        fd_queue_async( file->fd, async, ASYNC_TYPE_WAIT );
+        irp->async = (struct async *)grab_object( async );
+    }
     add_irp_to_queue( file->device->manager, irp, current );
     release_object( irp );
-    async_set_unknown_status( async );
+    if (async) async_set_unknown_status( async );
 }
 
 static enum server_fd_type device_file_get_fd_type( struct fd *fd )
@@ -697,7 +700,7 @@ static void device_file_create( struct fd *fd, struct async *async, unsigned int
     params.create.sharing = sharing;
     params.create.options = options;
     params.create.device = get_kernel_object_ptr( file->device->manager, &file->device->obj );
-    queue_irp( file, &params, async );
+    queue_irp( file, &params, NULL );
 }
 
 static void device_file_read( struct fd *fd, struct async *async, file_pos_t pos )

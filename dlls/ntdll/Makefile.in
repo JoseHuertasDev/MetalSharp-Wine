@@ -15,6 +15,7 @@ SOURCES = \
 	actctx.c \
 	alpc.c \
 	atom.c \
+	avl.c \
 	crypt.c \
 	debugbuffer.c \
 	env.c \

@@ -34,6 +34,7 @@
     WineEventQueue* queue;
     NSTrackingArea* trackingArea;
     NSImage* image;
+    NSTimeInterval lastRestoreTime;
 }
 
 @property (retain, nonatomic) NSStatusItem* item;
@@ -47,7 +48,7 @@
 
 @synthesize item, queue, image;
 
-    - (id) initWithEventQueue:(WineEventQueue*)inQueue
+    - (id) initWithEventQueue:(WineEventQueue*)inQueue ownerPID:(int)pid
     {
         NSStatusBar* statusBar = [NSStatusBar systemStatusBar];
         CGFloat thickness = [statusBar thickness];
@@ -59,7 +60,15 @@
             // This is a retain cycle which is broken in -removeFromStatusBar.
             [item setView:self];
 
+            if ([NSApp activationPolicy] == NSApplicationActivationPolicyProhibited)
+                [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+
             queue = inQueue;
+            if (pid > 1)
+                [[NSDistributedNotificationCenter defaultCenter]
+                    addObserver:self selector:@selector(restoreTrayWindow:)
+                    name:WineRestoreTrayWindowNotification object:@(pid).stringValue
+                    suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
 
             trackingArea = [[NSTrackingArea alloc] initWithRect:[self bounds]
                                                         options:NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
@@ -99,6 +108,7 @@
         {
             NSStatusBar* statusBar = [NSStatusBar systemStatusBar];
             [statusBar removeStatusItem:item];
+            [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
             [item setView:nil];
 
             [queue discardEventsPassingTest:^BOOL (macdrv_event* event){
@@ -110,31 +120,98 @@
         }
     }
 
-    - (void) postMouseButtonEvent:(NSEvent*)nsevent;
+    - (void) activateForStatusItemClick
     {
-        macdrv_event* event;
-        NSUInteger typeMask = NSEventMaskFromType([nsevent type]);
-        CGPoint point = CGEventGetLocation([nsevent CGEvent]);
+        if ([NSApp activationPolicy] == NSApplicationActivationPolicyProhibited)
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        if (![NSApp isActive])
+        {
+            if ([NSApp respondsToSelector:@selector(activate)])
+                [NSApp activate];
+            else
+                [NSApp activateIgnoringOtherApps:YES];
+        }
+    }
 
-        point = cgpoint_win_from_mac_screen(point);
-
-        event = macdrv_create_event(STATUS_ITEM_MOUSE_BUTTON, nil);
+    - (void) postButton:(NSInteger)button down:(BOOL)down count:(NSInteger)count point:(CGPoint)point restore:(BOOL)restore
+    {
+        macdrv_event* event = macdrv_create_event(STATUS_ITEM_MOUSE_BUTTON, nil);
         event->status_item_mouse_button.item = self;
-        event->status_item_mouse_button.button = [nsevent buttonNumber];
-        event->status_item_mouse_button.down = (typeMask & (NSEventMaskLeftMouseDown |
-                                                            NSEventMaskRightMouseDown |
-                                                            NSEventMaskOtherMouseDown)) != 0;
-        event->status_item_mouse_button.count = [nsevent clickCount];
+        event->status_item_mouse_button.button = button;
+        event->status_item_mouse_button.down = down;
+        event->status_item_mouse_button.count = count;
+        event->status_item_mouse_button.restore = restore;
         event->status_item_mouse_button.x = floor(point.x);
         event->status_item_mouse_button.y = floor(point.y);
         [queue postEvent:event];
         macdrv_release_event(event);
     }
 
+    - (void) postMouseButtonEvent:(NSEvent*)nsevent
+    {
+        NSUInteger typeMask = NSEventMaskFromType([nsevent type]);
+        CGPoint point = CGEventGetLocation([nsevent CGEvent]);
+        BOOL down = (typeMask & (NSEventMaskLeftMouseDown |
+                                 NSEventMaskRightMouseDown |
+                                 NSEventMaskOtherMouseDown)) != 0;
+        /* NSStatusItem can deliver a rightMouseDown/Up pair with buttonNumber
+           zero. The event type still identifies the physical button. */
+        NSInteger button = nsevent.buttonNumber;
+        if (typeMask & (NSEventMaskRightMouseDown | NSEventMaskRightMouseUp)) button = 1;
+        else if (typeMask & (NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp)) button = 0;
+
+        /* A managed left click reopens the host instead. Activating Explorer
+           too can give its first tooltip focus after the launcher is up. */
+        if (down && button != 0) [self activateForStatusItemClick];
+        [self postButton:button down:down count:nsevent.clickCount
+                   point:cgpoint_win_from_mac_screen(point) restore:NO];
+    }
+
+    - (void) restoreTrayWindow:(id)sender
+    {
+        if (![NSThread isMainThread])
+        {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self restoreTrayWindow:sender]; });
+            return;
+        }
+
+        /* Dock activation and reopen can both arrive for a single click. */
+        NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+        if (!item || now - lastRestoreTime < [NSEvent doubleClickInterval]) return;
+        lastRestoreTime = now;
+        CGPoint point = [NSEvent mouseLocation];
+        point.y = NSMaxY([NSScreen screens].firstObject.frame) - point.y;
+        point = cgpoint_win_from_mac_screen(point);
+        [self postButton:0 down:YES count:1 point:point restore:YES];
+        [self postButton:0 down:NO count:1 point:point restore:YES];
+    }
+
+    - (void) reopenHost:(int)pid
+    {
+        NSRunningApplication *host = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!item || host.terminated || !host.bundleURL ||
+            ![host.bundleIdentifier hasPrefix:@"io.blackwine.shortcut."]) return;
+
+        /* The Windows application handles the click. Reopen its existing Dock
+           host for the cross-Space focus handoff without a second callback. */
+        lastRestoreTime = [NSProcessInfo processInfo].systemUptime;
+        NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+        config.createsNewApplicationInstance = NO;
+        config.allowsRunningApplicationSubstitution = NO;
+        config.addsToRecentItems = NO;
+        config.promptsUserIfNeeded = NO;
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:host.bundleURL configuration:config
+                                        completionHandler:nil];
+    }
 
     /*
      * ---------- NSView methods ----------
      */
+    - (BOOL) acceptsFirstMouse:(NSEvent*)event
+    {
+        return YES;
+    }
+
     - (void) drawRect:(NSRect)rect
     {
         [item drawStatusBarBackgroundInRect:[self bounds] withHighlight:NO];
@@ -230,16 +307,31 @@
  *
  * Creates a new status item in the status bar.
  */
-WineStatusItem *macdrv_create_status_item(WineEventQueue *queue)
+WineStatusItem *macdrv_create_status_item(WineEventQueue *queue, int owner_pid)
 {
     __block WineStatusItem* statusItem;
 
     OnMainThread(^{
-        statusItem = [[WineStatusItem alloc] initWithEventQueue:queue];
+        statusItem = [[WineStatusItem alloc] initWithEventQueue:queue ownerPID:owner_pid];
     });
 
     return statusItem;
 }
+
+void macdrv_activate_status_item(WineStatusItem *item)
+{
+    OnMainThread(^{
+        [item activateForStatusItemClick];
+    });
+}
+
+void macdrv_reopen_status_item_host(WineStatusItem *item, int host_pid)
+{
+    OnMainThreadAsync(^{
+        [item reopenHost:host_pid];
+    });
+}
+
 
 /***********************************************************************
  *              macdrv_destroy_status_item

@@ -97,6 +97,9 @@
    shaped, or has a child window that meets those criteria. */
 @property (readonly, nonatomic) BOOL presentsVisibleContent;
 
+    - (BOOL) wouldBeVisible;
+    - (void) orderBelow:(WineWindow*)prev orAbove:(WineWindow*)next activate:(BOOL)activate;
+    - (void) makeFocused:(BOOL)activate;
     - (NSInteger) minimumLevelForActive:(BOOL)active;
     - (void) updateFullscreen;
 

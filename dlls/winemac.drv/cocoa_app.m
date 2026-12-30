@@ -1214,11 +1214,58 @@ static void fkeys_apply(void)
         }
     }
 
+    /* AppKit can activate an accessory window at the start of a Space
+       transition, then restore the previous front app on the destination
+       desktop. Remember the explicit Dock or tray request for that transition. */
+    - (void) noteUserActivationForWindow:(WineWindow*)window
+    {
+        if (!is_host_dock_managed() || window.fullscreen ||
+            ([window styleMask] & NSWindowStyleMaskFullScreen) ||
+            window.preventsAppActivation || window.noForeground || window.disabled) return;
+
+        spaceActivationWindowNumber = window.windowNumber;
+        spaceActivationTime = [NSProcessInfo processInfo].systemUptime;
+    }
+
+    - (void) finishSpaceActivation
+    {
+        NSInteger number = spaceActivationWindowNumber;
+        NSTimeInterval requested = spaceActivationTime;
+        if (number <= 0) return;
+
+        /* The old app can be restored after the workspace notification. Let
+           AppKit finish dispatching that activation before ordering once. */
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (number != spaceActivationWindowNumber || requested != spaceActivationTime) return;
+
+            NSTimeInterval elapsed = [NSProcessInfo processInfo].systemUptime - requested;
+            if (elapsed > 1.5 || [NSApp isHidden] ||
+                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventLeftMouseDown) < elapsed ||
+                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventRightMouseDown) < elapsed ||
+                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventKeyDown) < elapsed)
+            {
+                spaceActivationWindowNumber = 0;
+                return;
+            }
+
+            WineWindow *window = (WineWindow *)[NSApp windowWithWindowNumber:number];
+            if (![window isKindOfClass:[WineWindow class]] || ![window isOnActiveSpace] ||
+                ![window isVisible] || [window isMiniaturized] || ![window presentsVisibleContent] ||
+                window.noForeground || window.disabled || window.preventsAppActivation) return;
+            if ([NSApp isActive] && [window isKeyWindow]) return;
+
+            spaceActivationWindowNumber = 0;
+            [window orderFrontRegardless];
+            [window makeFocused:YES];
+        });
+    }
+
     - (void) activeSpaceDidChange
     {
         TRACE("\n");
         [self updateFullscreenWindows];
         [self adjustWindowLevels];
+        [self finishSpaceActivation];
     }
 
     - (void) sendDisplaysChanged:(BOOL)activating
@@ -2820,8 +2867,6 @@ static void fkeys_apply(void)
     - (void) wineHostAppDidActivate:(NSNotification *)note
     {
         NSRunningApplication *hostApp;
-        WineWindow *targetWindow = nil;
-        WineWindow *front;
 
         if (!is_no_dock_accessory_process()) return;
 
@@ -2831,50 +2876,107 @@ static void fkeys_apply(void)
             return;
         }
 
+        /* A shared prefix can contain more than one game. Older hosts omit the list. */
+        NSArray *targets = note.userInfo[@"ActivatingAppTargets"];
+        if (targets && ![targets containsObject:@([NSProcessInfo processInfo].processIdentifier)]) return;
+
         hostApp = [self matchingOtherWineAppForUserInfo:note.userInfo];
         if (!hostApp) return;
 
-        for (WineWindow *w in [NSApp windows])
+        if (![self raiseWineWindowForUser:targets != nil] && targets.count == 1 &&
+            is_host_dock_managed())
         {
-            if ([w isKindOfClass:[WineWindow class]] &&
-                ([w wouldBeVisible] || [w isMiniaturized]) &&
-                [w alphaValue] > 0.0 &&
-                NSWidth(w.frame) > 1.0 && NSHeight(w.frame) > 1.0 &&
-                [w presentsVisibleContent])
+            /* The app closed its Win32 window to the tray. Ask its own
+               status item to restore it through the application's callback. */
+            [[NSDistributedNotificationCenter defaultCenter]
+                postNotificationName:WineRestoreTrayWindowNotification
+                              object:@([NSProcessInfo processInfo].processIdentifier).stringValue
+                            userInfo:nil deliverImmediately:YES];
+        }
+    }
+
+    - (BOOL) raiseWineWindowForUser:(BOOL)explicitRequest
+    {
+        WineWindow *front = nil, *root;
+        NSWindowCollectionBehavior behavior;
+
+        /* A Dock click may come from a different desktop. Use the window server's
+           front-to-back order across Spaces before considering minimized windows.
+           NSApp.windows is unordered and includes invisible Wine helper panels. */
+        for (NSNumber *number in [NSWindow windowNumbersWithOptions:NSWindowNumberListAllSpaces])
+        {
+            WineWindow *w = (WineWindow *)[NSApp windowWithWindowNumber:[number integerValue]];
+            if (![w isKindOfClass:[WineWindow class]] || ![w presentsVisibleContent] ||
+                [w alphaValue] <= 0 || NSWidth(w.frame) <= 1 || NSHeight(w.frame) <= 1)
+                continue;
+            if (!front) front = w;
+            if (!w.preventsAppActivation && !w.noForeground && !w.disabled)
             {
-                targetWindow = w;
+                front = w;
                 break;
             }
         }
-        if (!targetWindow) return;
-
-        if ([NSApp isHidden])
-            [NSApp unhide:nil];
-        if ([targetWindow isMiniaturized])
-            [targetWindow deminiaturize:self];
-        else
-            [self unminimizeWindowIfNoneVisible];
-
-        front = [self frontWineWindow];
-        if (!front || ![front presentsVisibleContent] ||
-            [front alphaValue] <= 0.0 ||
-            NSWidth(front.frame) <= 1.0 || NSHeight(front.frame) <= 1.0)
-            front = targetWindow;
-
-        pendingActivationWindowNumber = [front windowNumber];
-        [self tryToActivateIgnoringOtherApps:YES];
-
-        if ([front isVisible] || [front wouldBeVisible])
+        if (!front)
         {
-            [front orderBelow:nil orAbove:nil activate:YES];
-            if (!front.preventsAppActivation)
+            for (WineWindow *w in [NSApp windows])
             {
-                [front orderFrontRegardless];
-                [front makeFocused:YES];
+                if ([w isKindOfClass:[WineWindow class]] &&
+                    ([w wouldBeVisible] || [w isMiniaturized]) &&
+                    [w alphaValue] > 0 && NSWidth(w.frame) > 1 && NSHeight(w.frame) > 1 &&
+                    [w presentsVisibleContent])
+                {
+                    front = w;
+                    break;
+                }
             }
         }
-        else
-            [self adjustWindowLevels:YES];
+        if (!front) return NO;
+
+        /* Move only the requested window family. Native fullscreen owns its
+           Space and must keep the normal AppKit switch-to-Space behavior. */
+        root = [front ancestorWineWindow];
+        behavior = [root collectionBehavior];
+        if (explicitRequest && ![root isOnActiveSpace] && !root.fullscreen &&
+            !([root styleMask] & NSWindowStyleMaskFullScreen) &&
+            !(behavior & NSWindowCollectionBehaviorCanJoinAllSpaces))
+        {
+            /* Mission Control keeps managed floating panels in their old
+               Space until reordering has finished. Temporarily allow a
+               standalone splash to move, then restore its original policy. */
+            if (root == front && root.floating && [root isVisible] && ![root isMiniaturized] &&
+                ![root parentWindow] && !([root styleMask] & NSWindowStyleMaskTitled) &&
+                !(behavior & NSWindowCollectionBehaviorMoveToActiveSpace))
+            {
+                NSWindowCollectionBehavior temporary = (behavior & ~(NSWindowCollectionBehaviorManaged |
+                    NSWindowCollectionBehaviorStationary)) | NSWindowCollectionBehaviorTransient |
+                    NSWindowCollectionBehaviorMoveToActiveSpace;
+                NSWindowCollectionBehavior original = behavior;
+                [root orderOut:nil];
+                [root setCollectionBehavior:temporary];
+                [root orderFrontRegardless];
+                behavior = temporary;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    if ([root collectionBehavior] == temporary) [root setCollectionBehavior:original];
+                });
+            }
+            else [root setCollectionBehavior:behavior | NSWindowCollectionBehaviorMoveToActiveSpace];
+        }
+
+        if ([NSApp isHidden]) [NSApp unhide:nil];
+        if ([root isMiniaturized]) [root deminiaturize:self];
+        if ([front isMiniaturized]) [front deminiaturize:self];
+        if (explicitRequest) [self noteUserActivationForWindow:front];
+        pendingActivationWindowNumber = [NSApp isActive] ? 0 : [front windowNumber];
+        [self tryToActivateIgnoringOtherApps:YES];
+
+        [front orderBelow:nil orAbove:nil activate:YES];
+        [front orderFrontRegardless];
+        if (!front.preventsAppActivation && !front.noForeground && !front.disabled)
+            [front makeFocused:YES];
+
+        if ([root collectionBehavior] != behavior)
+            [root setCollectionBehavior:behavior];
+        return YES;
     }
 
     - (void) otherWineAppWillActivate:(NSNotification *)note
@@ -3191,6 +3293,7 @@ static void fkeys_apply(void)
         [self releaseMouseCapture];
 
         macdrv_gcmouse_update_target(false);
+        [self finishSpaceActivation];
     }
 
     - (void) applicationDidUnhide:(NSNotification*)aNotification

@@ -50,6 +50,7 @@ SOURCES = \
 	scroll.c \
 	spy.c \
 	syscall.c \
+	syscall_x86_64.c \
 	sysparams.c \
 	systray.c \
 	vertical.c \

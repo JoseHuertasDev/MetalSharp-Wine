@@ -257,6 +257,8 @@ struct macdrv_win_data
     unsigned int        per_pixel_alpha : 1;    /* is window using per-pixel alpha? */
     unsigned int        minimized : 1;          /* is window minimized? */
     unsigned int        fullscreen : 1;         /* is the window visible rect fullscreen? (unrelated to native AppKit/Cocoa fullscreen) */
+    unsigned int        gdi_child_painted : 1;  /* WS_CHILD window has been painted to top-level window_surface */
+    unsigned int        has_gdi_child_overlay : 1; /* top-level window displays GDI WS_CHILD overlay above client_view */
 
     /* MetalSharp: a window whose parent is in another process draws into this remote layer (window.c) */
     WineRemoteChild    *remote_child;
@@ -264,6 +266,8 @@ struct macdrv_win_data
     HWND                remote_host;            /* the top-level window hosting it */
     CFMutableArrayRef   d3dmetal_client_surfaces;   /* the client surfaces D3DMetal draws to (d3dmetal.c) */
 };
+
+extern void macdrv_update_gdi_child_overlay(HWND toplevel, const RECT *dirty_in_surface);
 
 struct macdrv_client_surface
 {

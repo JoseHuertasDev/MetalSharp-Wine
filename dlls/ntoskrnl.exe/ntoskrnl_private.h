@@ -69,6 +69,9 @@ struct _KTHREAD
     CLIENT_ID id;
     unsigned int critical_region;
     KAFFINITY user_affinity;
+    GROUP_AFFINITY saved_group_affinity;
+    void *teb;
+    const GUID *activity;
 };
 
 struct _ETHREAD
@@ -104,6 +107,9 @@ struct wine_driver
     struct list root_pnp_devices;
 };
 
+extern DWORD dpc_call_tls_index;
+void release_irp_metadata( IRP *irp );
+
 void ObReferenceObject( void *obj );
 
 void pnp_manager_start(void);
@@ -122,6 +128,7 @@ struct wine_device
     DEVOBJ_EXTENSION devobj_ext;
     DEVICE_RELATIONS *children;
     HKEY dyn_data_key;
+    ULONG provider_id;
 
     /* Combination of device_id and instance_id. Only set on PDO devices. */
     WCHAR device_instance_id[MAX_DEVICE_ID_LEN];

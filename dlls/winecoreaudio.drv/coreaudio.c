@@ -1576,6 +1576,7 @@ static void capture_resample(struct coreaudio_stream *stream)
         if(stream->held_frames + wanted_frames > stream->bufsize_frames){
             stream->lcl_offs_frames += buf_ptr_diff(stream->lcl_offs_frames, stream->wri_offs_frames,
                                                     stream->bufsize_frames);
+            stream->lcl_offs_frames %= stream->bufsize_frames;
             stream->held_frames = stream->bufsize_frames;
         }else
             stream->held_frames += wanted_frames;
@@ -1930,8 +1931,11 @@ static NTSTATUS unix_get_capture_buffer(void *args)
         chunk_bytes = chunk_frames * stream->fmt->nBlockAlign;
         if(!stream->tmp_buffer){
             size = stream->period_frames * stream->fmt->nBlockAlign;
-            NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&stream->tmp_buffer, zero_bits,
-                                    &size, MEM_COMMIT, PAGE_READWRITE);
+            if(NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&stream->tmp_buffer, zero_bits,
+                                       &size, MEM_COMMIT, PAGE_READWRITE)){
+                params->result = E_OUTOFMEMORY;
+                goto end;
+            }
         }
         *params->data = stream->tmp_buffer;
         memcpy(*params->data, stream->local_buffer + stream->lcl_offs_frames * stream->fmt->nBlockAlign,

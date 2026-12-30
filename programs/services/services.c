@@ -937,7 +937,7 @@ static WCHAR *get_windir_path( const WCHAR *path )
     return ret;
 }
 
-static BOOL get_binary_type(WCHAR *path, DWORD *type)
+static BOOL get_binary_type(WCHAR *path, DWORD *type, BOOL native_arm64, BOOL *amd64)
 {
     BOOL ret = FALSE;
     WCHAR *str = NULL;
@@ -954,6 +954,25 @@ static BOOL get_binary_type(WCHAR *path, DWORD *type)
         path = path + 4;
 
     ret = GetBinaryTypeW(path, type);
+    /* Only a native ARM64 service manager needs a different AMD64 host.
+     * The process-reuse check below already compares the complete host path. */
+    if (ret && *type == SCS_64BIT_BINARY && native_arm64)
+    {
+        HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        if (file != INVALID_HANDLE_VALUE)
+        {
+            IMAGE_DOS_HEADER dos;
+            struct { DWORD signature; IMAGE_FILE_HEADER header; } pe;
+            DWORD len;
+            if (ReadFile(file, &dos, sizeof(dos), &len, NULL) && len == sizeof(dos) &&
+                dos.e_magic == IMAGE_DOS_SIGNATURE && dos.e_lfanew >= (LONG)sizeof(dos) &&
+                SetFilePointer(file, dos.e_lfanew, NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
+                ReadFile(file, &pe, sizeof(pe), &len, NULL) && len == sizeof(pe) &&
+                pe.signature == IMAGE_NT_SIGNATURE && pe.header.Machine == IMAGE_FILE_MACHINE_AMD64)
+                *amd64 = TRUE;
+            CloseHandle(file);
+        }
+    }
     free(str);
     return ret;
 }
@@ -962,20 +981,29 @@ static DWORD get_winedevice_binary_path(struct service_entry *service_entry, WCH
 {
     WCHAR system_dir[MAX_PATH];
     DWORD type;
+    BOOL amd64 = FALSE;
+    SYSTEM_INFO info;
 
+    GetNativeSystemInfo(&info);
     if (!is_win64)
         *is_wow64 = FALSE;
-    else if (get_binary_type(*path, &type))
+    else if (get_binary_type(*path, &type, info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64, &amd64))
         *is_wow64 = (type == SCS_32BIT_BINARY);
     else
         *is_wow64 = service_entry->is_wow64;
 
     GetSystemDirectoryW(system_dir, MAX_PATH);
     free(*path);
-    if (!(*path = malloc(wcslen(system_dir) * sizeof(WCHAR) + sizeof(L"\\winedevice.exe"))))
+    if (!(*path = malloc(wcslen(system_dir) * sizeof(WCHAR) + sizeof(L"\\winedevice64.exe"))))
        return ERROR_NOT_ENOUGH_SERVER_MEMORY;
 
     lstrcpyW(*path, system_dir);
+    if (amd64)
+    {
+        lstrcatW(*path, L"\\winedevice64.exe");
+        if (GetFileAttributesW(*path) != INVALID_FILE_ATTRIBUTES) return ERROR_SUCCESS;
+        lstrcpyW(*path, system_dir);
+    }
     lstrcatW(*path, L"\\winedevice.exe");
     return ERROR_SUCCESS;
 }

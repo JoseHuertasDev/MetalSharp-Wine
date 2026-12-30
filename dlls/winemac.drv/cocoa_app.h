@@ -40,6 +40,8 @@ extern NSRect macdrv_screen_safe_frame(NSScreen* screen);
 extern CGFloat macdrv_primary_notch_strip(void);
 
 
+#define WineRestoreTrayWindowNotification @"WineRestoreTrayWindowNotification"
+
 @class WineEventQueue;
 @class WineWindow;
 @protocol WineClipCursorHandler;
@@ -105,6 +107,8 @@ extern CGFloat macdrv_primary_notch_strip(void);
     BOOL beenActive;
     BOOL accessoryAppNapDisabled;
     NSInteger pendingActivationWindowNumber;
+    NSInteger spaceActivationWindowNumber;
+    NSTimeInterval spaceActivationTime;
     BOOL quitReplyPending;
     NSUInteger quitReplyGeneration;
 
@@ -122,6 +126,7 @@ extern CGFloat macdrv_primary_notch_strip(void);
 
     - (void) transformProcessToForeground:(BOOL)activateIfTransformed;
     - (void) tryToActivateIgnoringOtherApps:(BOOL)ignore;
+    - (void) noteUserActivationForWindow:(WineWindow*)window;
 
     - (BOOL) registerEventQueue:(WineEventQueue*)queue;
     - (void) unregisterEventQueue:(WineEventQueue*)queue;
