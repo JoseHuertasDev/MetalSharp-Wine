@@ -2831,6 +2831,10 @@ static void fkeys_apply(void)
             return;
         }
 
+        /* A shared prefix can contain more than one game. Older hosts omit the list. */
+        NSArray *targets = note.userInfo[@"ActivatingAppTargets"];
+        if (targets && ![targets containsObject:@([NSProcessInfo processInfo].processIdentifier)]) return;
+
         hostApp = [self matchingOtherWineAppForUserInfo:note.userInfo];
         if (!hostApp) return;
 
