@@ -3527,6 +3527,7 @@ void macdrv_order_cocoa_window(WineWindow *window, WineWindow *prev,
         [window orderBelow:prev
                    orAbove:next
                   activate:activate];
+        if (activate) [[WineApplicationController sharedController] noteUserActivationForWindow:window];
     });
     [window.queue discardEventsMatchingMask:event_mask_for_type(WINDOW_BROUGHT_FORWARD)
                                   forWindow:window];
@@ -3747,6 +3748,7 @@ void macdrv_set_window_mask(WineWindow *window, CGRect rect)
 void macdrv_give_cocoa_window_focus(WineWindow *window, bool activate)
 {
     OnMainThread(^{
+        if (activate) [[WineApplicationController sharedController] noteUserActivationForWindow:window];
         [window makeFocused:activate];
     });
 }

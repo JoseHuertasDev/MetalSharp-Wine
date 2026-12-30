@@ -1214,11 +1214,58 @@ static void fkeys_apply(void)
         }
     }
 
+    /* AppKit can activate an accessory window at the start of a Space
+       transition, then restore the previous front app on the destination
+       desktop. Remember the explicit Dock or tray request for that transition. */
+    - (void) noteUserActivationForWindow:(WineWindow*)window
+    {
+        if (!is_host_dock_managed() || window.fullscreen ||
+            ([window styleMask] & NSWindowStyleMaskFullScreen) ||
+            window.preventsAppActivation || window.noForeground || window.disabled) return;
+
+        spaceActivationWindowNumber = window.windowNumber;
+        spaceActivationTime = [NSProcessInfo processInfo].systemUptime;
+    }
+
+    - (void) finishSpaceActivation
+    {
+        NSInteger number = spaceActivationWindowNumber;
+        NSTimeInterval requested = spaceActivationTime;
+        if (number <= 0) return;
+
+        /* The old app can be restored after the workspace notification. Let
+           AppKit finish dispatching that activation before ordering once. */
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (number != spaceActivationWindowNumber || requested != spaceActivationTime) return;
+
+            NSTimeInterval elapsed = [NSProcessInfo processInfo].systemUptime - requested;
+            if (elapsed > 1.5 || [NSApp isHidden] ||
+                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventLeftMouseDown) < elapsed ||
+                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventRightMouseDown) < elapsed ||
+                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventKeyDown) < elapsed)
+            {
+                spaceActivationWindowNumber = 0;
+                return;
+            }
+
+            WineWindow *window = (WineWindow *)[NSApp windowWithWindowNumber:number];
+            if (![window isKindOfClass:[WineWindow class]] || ![window isOnActiveSpace] ||
+                ![window isVisible] || [window isMiniaturized] || ![window presentsVisibleContent] ||
+                window.noForeground || window.disabled || window.preventsAppActivation) return;
+            if ([NSApp isActive] && [window isKeyWindow]) return;
+
+            spaceActivationWindowNumber = 0;
+            [window orderFrontRegardless];
+            [window makeFocused:YES];
+        });
+    }
+
     - (void) activeSpaceDidChange
     {
         TRACE("\n");
         [self updateFullscreenWindows];
         [self adjustWindowLevels];
+        [self finishSpaceActivation];
     }
 
     - (void) sendDisplaysChanged:(BOOL)activating
@@ -2882,7 +2929,8 @@ static void fkeys_apply(void)
         if ([NSApp isHidden]) [NSApp unhide:nil];
         if ([root isMiniaturized]) [root deminiaturize:self];
         if ([front isMiniaturized]) [front deminiaturize:self];
-        pendingActivationWindowNumber = [front windowNumber];
+        if (targets) [self noteUserActivationForWindow:front];
+        pendingActivationWindowNumber = [NSApp isActive] ? 0 : [front windowNumber];
         [self tryToActivateIgnoringOtherApps:YES];
 
         [front orderBelow:nil orAbove:nil activate:YES];
@@ -3208,6 +3256,7 @@ static void fkeys_apply(void)
         [self releaseMouseCapture];
 
         macdrv_gcmouse_update_target(false);
+        [self finishSpaceActivation];
     }
 
     - (void) applicationDidUnhide:(NSNotification*)aNotification
