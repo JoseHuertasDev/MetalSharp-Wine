@@ -181,13 +181,9 @@ void InvalidationTracker::HandleProcessExecuteFlagsChange(ULONG Flags) {
 }
 
 static bool IsMonoRuntimeImage(std::string_view Name) {
-  static constexpr std::array<std::string_view, 6> MonoImages {
+  static constexpr std::array<std::string_view, 2> MonoImages {
     "mono-2.0-bdwgc.dll",
     "mono.dll",
-    "libmono-2.0-x86_64.dll",
-    "libmono-2.0-x86.dll",
-    "libmono-2.0.dll",
-    "mono-2.0.dll",
   };
   for (const auto Candidate : MonoImages) {
     if (EqualsIgnoreCaseASCII(Name, Candidate)) {
