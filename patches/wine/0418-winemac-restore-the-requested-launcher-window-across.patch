@@ -1,0 +1,128 @@
+From 215a5e1771ec5308db2ab47dcb5c9bda668722a2 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 30 Dec 2026 00:15:58 -0300
+Subject: [PATCH] winemac: restore the requested launcher window across Spaces
+ on Dock activation
+
+
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 2d0e1926b9c0156cdaeda8c092172622acae9ac6..ceb78f250fb5216c9842ef58b7d5c3af229bd291 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -2820,8 +2820,8 @@ - (void) notifyAccessoryHelpersToActivate
+     - (void) wineHostAppDidActivate:(NSNotification *)note
+     {
+         NSRunningApplication *hostApp;
+-        WineWindow *targetWindow = nil;
+-        WineWindow *front;
++        WineWindow *front = nil, *root;
++        NSWindowCollectionBehavior behavior;
+ 
+         if (!is_no_dock_accessory_process()) return;
+ 
+@@ -2838,47 +2838,60 @@ - (void) wineHostAppDidActivate:(NSNotification *)note
+         hostApp = [self matchingOtherWineAppForUserInfo:note.userInfo];
+         if (!hostApp) return;
+ 
+-        for (WineWindow *w in [NSApp windows])
++        /* A Dock click may come from a different desktop. Use the window server's
++           front-to-back order across Spaces before considering minimized windows.
++           NSApp.windows is unordered and includes invisible Wine helper panels. */
++        for (NSNumber *number in [NSWindow windowNumbersWithOptions:NSWindowNumberListAllSpaces])
+         {
+-            if ([w isKindOfClass:[WineWindow class]] &&
+-                ([w wouldBeVisible] || [w isMiniaturized]) &&
+-                [w alphaValue] > 0.0 &&
+-                NSWidth(w.frame) > 1.0 && NSHeight(w.frame) > 1.0 &&
+-                [w presentsVisibleContent])
++            WineWindow *w = (WineWindow *)[NSApp windowWithWindowNumber:[number integerValue]];
++            if (![w isKindOfClass:[WineWindow class]] || ![w presentsVisibleContent] ||
++                [w alphaValue] <= 0 || NSWidth(w.frame) <= 1 || NSHeight(w.frame) <= 1)
++                continue;
++            if (!front) front = w;
++            if (!w.preventsAppActivation && !w.noForeground && !w.disabled)
+             {
+-                targetWindow = w;
++                front = w;
+                 break;
+             }
+         }
+-        if (!targetWindow) return;
+-
+-        if ([NSApp isHidden])
+-            [NSApp unhide:nil];
+-        if ([targetWindow isMiniaturized])
+-            [targetWindow deminiaturize:self];
+-        else
+-            [self unminimizeWindowIfNoneVisible];
++        if (!front)
++        {
++            for (WineWindow *w in [NSApp windows])
++            {
++                if ([w isKindOfClass:[WineWindow class]] &&
++                    ([w wouldBeVisible] || [w isMiniaturized]) &&
++                    [w alphaValue] > 0 && NSWidth(w.frame) > 1 && NSHeight(w.frame) > 1 &&
++                    [w presentsVisibleContent])
++                {
++                    front = w;
++                    break;
++                }
++            }
++        }
++        if (!front) return;
+ 
+-        front = [self frontWineWindow];
+-        if (!front || ![front presentsVisibleContent] ||
+-            [front alphaValue] <= 0.0 ||
+-            NSWidth(front.frame) <= 1.0 || NSHeight(front.frame) <= 1.0)
+-            front = targetWindow;
++        /* Move only the requested window family. Native fullscreen owns its
++           Space and must keep the normal AppKit switch-to-Space behavior. */
++        root = [front ancestorWineWindow];
++        behavior = [root collectionBehavior];
++        if (targets && ![root isOnActiveSpace] && !root.fullscreen &&
++            !([root styleMask] & NSWindowStyleMaskFullScreen) &&
++            !(behavior & NSWindowCollectionBehaviorCanJoinAllSpaces))
++            [root setCollectionBehavior:behavior | NSWindowCollectionBehaviorMoveToActiveSpace];
+ 
++        if ([NSApp isHidden]) [NSApp unhide:nil];
++        if ([root isMiniaturized]) [root deminiaturize:self];
++        if ([front isMiniaturized]) [front deminiaturize:self];
+         pendingActivationWindowNumber = [front windowNumber];
+         [self tryToActivateIgnoringOtherApps:YES];
+ 
+-        if ([front isVisible] || [front wouldBeVisible])
+-        {
+-            [front orderBelow:nil orAbove:nil activate:YES];
+-            if (!front.preventsAppActivation)
+-            {
+-                [front orderFrontRegardless];
+-                [front makeFocused:YES];
+-            }
+-        }
+-        else
+-            [self adjustWindowLevels:YES];
++        [front orderBelow:nil orAbove:nil activate:YES];
++        [front orderFrontRegardless];
++        if (!front.preventsAppActivation && !front.noForeground && !front.disabled)
++            [front makeFocused:YES];
++
++        if ([root collectionBehavior] != behavior)
++            [root setCollectionBehavior:behavior];
+     }
+ 
+     - (void) otherWineAppWillActivate:(NSNotification *)note
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index f0abb35e403d4ff9c69be47e0db9fddea17f5b08..1287d01c2872c95affb4c5c00a71e65811ccdc3c 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -97,6 +97,9 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+    shaped, or has a child window that meets those criteria. */
+ @property (readonly, nonatomic) BOOL presentsVisibleContent;
+ 
++    - (BOOL) wouldBeVisible;
++    - (void) orderBelow:(WineWindow*)prev orAbove:(WineWindow*)next activate:(BOOL)activate;
++    - (void) makeFocused:(BOOL)activate;
+     - (NSInteger) minimumLevelForActive:(BOOL)active;
+     - (void) updateFullscreen;
+ 

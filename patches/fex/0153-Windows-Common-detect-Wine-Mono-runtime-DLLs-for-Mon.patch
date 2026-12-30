@@ -1,0 +1,67 @@
+From 3ffbbf54bab36785eb6ead426290240fa16765ab Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 16 Dec 2026 17:28:11 -0300
+Subject: [PATCH] Windows/Common: detect Wine Mono runtime DLLs for MonoHacks
+
+
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 24d95521a2348c90edea596b7772c61c0577d548..3dbdc771d6586588478b3e3f91f4f0f5f5cc380b 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -9,6 +9,7 @@
+ #include <FEXCore/Config/Config.h>
+ #include <FEXCore/Debug/InternalThreadState.h>
+ #include "InvalidationTracker.h"
++#include <array>
+ #include <windef.h>
+ #include <winternl.h>
+ 
+@@ -160,6 +161,39 @@ void InvalidationTracker::HandleProcessExecuteFlagsChange(ULONG Flags) {
+   InvalidateIntervalInternalLocked(0, std::numeric_limits<uint64_t>::max());
+ }
+ 
++static bool EqualsIgnoreCaseASCII(std::string_view A, std::string_view B) {
++  if (A.size() != B.size()) {
++    return false;
++  }
++  for (size_t i = 0; i < A.size(); ++i) {
++    const auto CA = static_cast<unsigned char>(A[i]);
++    const auto CB = static_cast<unsigned char>(B[i]);
++    const auto LA = (CA >= 'A' && CA <= 'Z') ? static_cast<unsigned char>(CA + ('a' - 'A')) : CA;
++    const auto LB = (CB >= 'A' && CB <= 'Z') ? static_cast<unsigned char>(CB + ('a' - 'A')) : CB;
++    if (LA != LB) {
++      return false;
++    }
++  }
++  return true;
++}
++
++static bool IsMonoRuntimeImage(std::string_view Name) {
++  static constexpr std::array<std::string_view, 6> MonoImages {
++    "mono-2.0-bdwgc.dll",
++    "mono.dll",
++    "libmono-2.0-x86_64.dll",
++    "libmono-2.0-x86.dll",
++    "libmono-2.0.dll",
++    "mono-2.0.dll",
++  };
++  for (const auto Candidate : MonoImages) {
++    if (EqualsIgnoreCaseASCII(Name, Candidate)) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ void InvalidationTracker::HandleImageMap(std::string_view Name, uint64_t Address) {
+   auto* Nt = RtlImageNtHeader(reinterpret_cast<HMODULE>(Address));
+   auto* SectionsBegin = IMAGE_FIRST_SECTION(Nt);
+@@ -188,7 +222,7 @@ void InvalidationTracker::HandleImageMap(std::string_view Name, uint64_t Address
+   }
+ 
+   FEX_CONFIG_OPT(MonoHacks, MONOHACKS);
+-  if (MonoHacks && (Name == "mono-2.0-bdwgc.dll" || Name == "mono.dll")) {
++  if (MonoHacks && IsMonoRuntimeImage(Name)) {
+     FEX_CONFIG_OPT(MaxInst, MAXINST);
+     FEX_CONFIG_OPT(Multiblock, MULTIBLOCK);
+     if (Multiblock && MaxInst() >= 500) {

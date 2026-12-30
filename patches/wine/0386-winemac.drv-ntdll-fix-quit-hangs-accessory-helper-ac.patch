@@ -1,0 +1,191 @@
+From 5fdffe4e4e372312dcf1b61be30d0288c73ed44a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 16 Dec 2026 20:34:18 -0300
+Subject: [PATCH] winemac.drv,ntdll: fix quit hangs, accessory helper
+ activation, and EA/Steam helper Dock policy
+
+
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index d80abdd86073731198dcbb9813dd1a7f6629d21a..fb8092d84f14e3a7e2467e01d8f41659e18e1974 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -636,6 +636,10 @@ static BOOL is_accessory_helper_program( const char *image_path )
+     const char *base, *slash, *bslash;
+     static const char * const helpers[] = {
+         "steamwebhelper", "epicwebhelper", "unrealcefsubprocess", "cefprocess",
++        "eacefsubprocess", "eabackgroundservice", "ealocalhostsvc", "ealaunchhelper",
++        "igoproxy", "igoproxy32", "igoproxy64", "originlegacycli",
++        "eaconnect_microsoft", "link2ea",
++        "steamservice", "steamsysinfo",
+         "qtwebengineprocess", "crashpad_handler", "crashreporter",
+         "steamerrorreporter", "gameoverlayui", "gldriverquery",
+         "vulkandriverquery", "fossilize_replay", NULL
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index f8ea8d2ac76f7b844a65e117ab8cfa0ecfdcccbe..a288e8680fc2136fe3bad3ac02e32a82b2501cbd 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -103,6 +103,10 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
+     NSImage* applicationIcon;
+ 
+     BOOL beenActive;
++    BOOL accessoryAppNapDisabled;
++    NSInteger pendingActivationWindowNumber;
++    BOOL quitReplyPending;
++    NSUInteger quitReplyGeneration;
+ 
+     NSMutableSet* windowsBeingDragged;
+ }
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 9a575cb5e8f513c473464ad8da819aae6ef92c7a..91a22eb44377554914c82b2d7ccfea4c3ba39e9e 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -625,6 +625,14 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+         {
+             if ([NSApp activationPolicy] == NSApplicationActivationPolicyProhibited)
+                 [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
++            if (activateIfTransformed)
++                [self tryToActivateIgnoringOtherApps:YES];
++            if (!enable_app_nap && !accessoryAppNapDisabled)
++            {
++                accessoryAppNapDisabled = YES;
++                [[[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
++                                                                reason:@"Running Windows program"] retain]; // intentional leak
++            }
+             return;
+         }
+ 
+@@ -1868,7 +1876,10 @@ - (BOOL) isAnyWineWindowVisible
+     {
+         for (WineWindow* w in [NSApp windows])
+         {
+-            if ([w isKindOfClass:[WineWindow class]] && ![w isMiniaturized] && [w isVisible] && [w presentsVisibleContent])
++            if ([w isKindOfClass:[WineWindow class]] && ![w isMiniaturized] && [w isVisible] &&
++                [w screen] && [w alphaValue] > 0.0 &&
++                NSWidth(w.frame) > 1.0 && NSHeight(w.frame) > 1.0 &&
++                [w presentsVisibleContent])
+                 return YES;
+         }
+ 
+@@ -2754,6 +2765,8 @@ - (void) wineHostAppDidActivate:(NSNotification *)note
+         {
+             if ([w isKindOfClass:[WineWindow class]] &&
+                 ([w wouldBeVisible] || [w isMiniaturized]) &&
++                [w alphaValue] > 0.0 &&
++                NSWidth(w.frame) > 1.0 && NSHeight(w.frame) > 1.0 &&
+                 [w presentsVisibleContent])
+             {
+                 targetWindow = w;
+@@ -2764,15 +2777,21 @@ - (void) wineHostAppDidActivate:(NSNotification *)note
+ 
+         if ([NSApp isHidden])
+             [NSApp unhide:nil];
+-        [self unminimizeWindowIfNoneVisible];
++        if ([targetWindow isMiniaturized])
++            [targetWindow deminiaturize:self];
++        else
++            [self unminimizeWindowIfNoneVisible];
+ 
+         front = [self frontWineWindow];
+-        if (!front || ![front presentsVisibleContent])
++        if (!front || ![front presentsVisibleContent] ||
++            [front alphaValue] <= 0.0 ||
++            NSWidth(front.frame) <= 1.0 || NSHeight(front.frame) <= 1.0)
+             front = targetWindow;
+ 
++        pendingActivationWindowNumber = [front windowNumber];
+         [self tryToActivateIgnoringOtherApps:YES];
+ 
+-        if ([front isVisible])
++        if ([front isVisible] || [front wouldBeVisible])
+         {
+             [front orderBelow:nil orAbove:nil activate:YES];
+             if (!front.preventsAppActivation)
+@@ -3038,6 +3057,22 @@ - (void)applicationDidBecomeActive:(NSNotification *)notification
+         if (beenActive)
+             [self unminimizeWindowIfNoneVisible];
+         beenActive = TRUE;
++
++        if (pendingActivationWindowNumber > 0)
++        {
++            NSWindow *pending = [NSApp windowWithWindowNumber:pendingActivationWindowNumber];
++            pendingActivationWindowNumber = 0;
++            if ([pending isKindOfClass:[WineWindow class]] && [pending isVisible])
++            {
++                WineWindow *wineWin = (WineWindow *)pending;
++                if (!wineWin.preventsAppActivation && !wineWin.disabled && !wineWin.noForeground)
++                {
++                    [wineWin orderFrontRegardless];
++                    [wineWin makeFocused:YES];
++                }
++            }
++        }
++
+         [self notifyAccessoryHelpersToActivate];
+ 
+         // If a Wine process terminates abruptly while it has the display captured
+@@ -3141,11 +3176,35 @@ - (NSApplicationTerminateReply) applicationShouldTerminate:(NSApplication *)send
+ 
+         [eventQueuesLock unlock];
+ 
++        if (ret == NSTerminateLater)
++        {
++            NSUInteger gen = ++quitReplyGeneration;
++            quitReplyPending = YES;
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
++                           dispatch_get_main_queue(), ^{
++                if (quitReplyPending && quitReplyGeneration == gen)
++                {
++                    WARN("timed out waiting for Windows process to answer quit request; terminating\n");
++                    quitReplyPending = NO;
++                    [NSApp replyToApplicationShouldTerminate:YES];
++                }
++            });
++        }
++
+         macdrv_release_event(event);
+ 
+         return ret;
+     }
+ 
++    - (void) completeQuitReply:(BOOL)reply
++    {
++        if (!quitReplyPending)
++            return;
++        quitReplyPending = NO;
++        quitReplyGeneration++;
++        [NSApp replyToApplicationShouldTerminate:reply];
++    }
++
+     - (void)applicationWillBecomeActive:(NSNotification *)notification
+     {
+         TRACE("\n");
+@@ -3454,7 +3513,7 @@ void macdrv_set_application_icon(CFArrayRef images)
+ void macdrv_quit_reply(int reply)
+ {
+     OnMainThread(^{
+-        [NSApp replyToApplicationShouldTerminate:reply];
++        [[WineApplicationController sharedController] completeQuitReply:(reply != 0)];
+     });
+ }
+ 
+diff --git a/dlls/winemac.drv/dllmain.c b/dlls/winemac.drv/dllmain.c
+index 7dbabb86fe457ae2e85b2d987e91414638f02914..71bc6f27a02875ff97aac09a39013dd66b1dcf12 100644
+--- a/dlls/winemac.drv/dllmain.c
++++ b/dlls/winemac.drv/dllmain.c
+@@ -202,6 +202,16 @@ NTSTATUS WINAPI macdrv_app_quit_request(void *arg, ULONG size)
+     qi->result = TRUE;
+     qi->replied = FALSE;
+ 
++    if (qi->count == 0)
++    {
++        TRACE("no top-level windows to query; replying TRUE and terminating\n");
++        quit_reply(TRUE);
++        HeapFree(GetProcessHeap(), 0, qi->wins);
++        HeapFree(GetProcessHeap(), 0, qi);
++        TerminateProcess(GetCurrentProcess(), 0);
++        return STATUS_SUCCESS;
++    }
++
+     for (i = 0; i < qi->count; i++)
+     {
+         TRACE("sending WM_QUERYENDSESSION to win %p\n", qi->wins[i]);

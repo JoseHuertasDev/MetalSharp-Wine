@@ -1,0 +1,169 @@
+From c2e74d8290c9ac02ad54b53dc01737779a4bcb2b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Thu, 17 Dec 2026 13:50:28 -0300
+Subject: [PATCH] Windows/AOT: skip hybrid ARM64X/CHPE images and verify disk
+ FileId before offline compilation
+
+Wine builtin overrides (e.g. amd_fidelityfx_dx12=b) map an ARM64X builtin while reporting the native x86-64 DLL path on disk, causing FEXOfflineCompiler to compile bytes from the wrong DLL at the builtin's .hexpthk RVAs and crash with 0xc0000005 on subsequent launches.
+
+- Detect ARM64/ARM64EC/CHPE hybrid images via Machine and LoadConfig->CHPEMetadataPointer != 0.
+- Skip AOT cache loading and codemap recording for hybrid CHPE images in ImageTracker.
+- Verify in FEXOfflineCompiler TryMapImage that the mapped PE on disk is non-CHPE and matches the codemap FileId before compiling.
+
+diff --git a/Source/Tools/FEXOfflineCompiler/Main.cpp b/Source/Tools/FEXOfflineCompiler/Main.cpp
+index 06bbd8d037bc7f9e46795d398560e6e681cdb394..334bc00e88df3e2c7295d5cbdb864fcdc4d06b3b 100644
+--- a/Source/Tools/FEXOfflineCompiler/Main.cpp
++++ b/Source/Tools/FEXOfflineCompiler/Main.cpp
+@@ -333,7 +333,29 @@ static std::optional<uint64_t> TryMapImage(FEX::Windows::InvalidationTracker& In
+       return std::nullopt;
+     }
+ 
+-    if (!RelocateMappedImage(reinterpret_cast<HMODULE>(Mapping))) {
++    const auto Module = reinterpret_cast<HMODULE>(Mapping);
++    auto* Nt = reinterpret_cast<FEX::Windows::ArchImageNtHeaders*>(RtlImageNtHeader(Module));
++    if (!Nt) {
++      LogMan::Msg::EFmt("Invalid PE header for image: {}", Info.Filename);
++      UnmapViewOfFile(Mapping);
++      return std::nullopt;
++    }
++
++    if (FEX::Windows::IsCHPEOrARM64Image(Module, Nt)) {
++      LogMan::Msg::IFmt("Skipping hybrid ARM64/CHPE image for AOT cache: {}", Info.Filename);
++      UnmapViewOfFile(Mapping);
++      return std::nullopt;
++    }
++
++    const auto DiskId = FEX::Windows::ComputeCodeMapId(FEX::Windows::BaseName(Info.Filename), Nt->FileHeader.TimeDateStamp,
++                                                       Nt->OptionalHeader.SizeOfImage);
++    if (DiskId != ID) {
++      LogMan::Msg::EFmt("Image mismatch on disk for {} (expected {:016x}, got {:016x}) — skipping AOT cache", Info.Filename, ID, DiskId);
++      UnmapViewOfFile(Mapping);
++      return std::nullopt;
++    }
++
++    if (!RelocateMappedImage(Module)) {
+       LogMan::Msg::EFmt("Failed to apply image relocations");
+       UnmapViewOfFile(Mapping);
+       return std::nullopt;
+diff --git a/Source/Windows/Common/ImageTracker.cpp b/Source/Windows/Common/ImageTracker.cpp
+index 95587b03cbbe522d410ea282656048fafd40b2a4..43885014f6321fcc8ba5995853f76f3eb86879d9 100644
+--- a/Source/Windows/Common/ImageTracker.cpp
++++ b/Source/Windows/Common/ImageTracker.cpp
+@@ -53,6 +53,23 @@ FEXCore::CodeMapFileId ComputeCodeMapId(std::string_view FileName, uint32_t Time
+   return XXH3_64bits(Norm.data(), Norm.size()) ^ (static_cast<uint64_t>(SizeOfImage) << 32 | TimeDateStamp);
+ }
+ 
++bool IsCHPEOrARM64Image(HMODULE Module, ArchImageNtHeaders* Nt) {
++  if (!Nt) {
++    return false;
++  }
++  if (Nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 && Nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386) {
++    return true;
++  }
++  ULONG Size = 0;
++  const auto* LoadConfig =
++    reinterpret_cast<const ArchImageLoadConfigDirectory*>(RtlImageDirectoryEntryToData(Module, true, IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG, &Size));
++  if (LoadConfig && LoadConfig->Size > offsetof(ArchImageLoadConfigDirectory, CHPEMetadataPointer) &&
++      LoadConfig->CHPEMetadataPointer != 0) {
++    return true;
++  }
++  return false;
++}
++
+ static void LoadImageVolatileMetadata(fextl::set<uint64_t>& VolatileInstructions, FEXCore::IntervalList<uint64_t>& VolatileValidRanges,
+                                       HMODULE Module, ArchImageNtHeaders* Nt, uint64_t Address, uint64_t EndAddress) {
+   ULONG Size;
+@@ -131,17 +148,19 @@ ImageTracker::ImageTracker(FEXCore::Context::Context& CTX, bool IsGeneratingCach
+   , IsGeneratingCache {IsGeneratingCache} {}
+ 
+ ImageTracker::MappedImageInfo::MappedImageInfo(std::string_view Path, uint64_t Address, ArchImageNtHeaders* Nt,
+-                                               fextl::robin_map<uint32_t, FEXCore::GuestRelocationType> Relocations)
++                                               fextl::robin_map<uint32_t, FEXCore::GuestRelocationType> Relocations, bool IsHybridCHPE)
+   : Info {.FileId = ComputeCodeMapId(BaseName(Path), Nt->FileHeader.TimeDateStamp, Nt->OptionalHeader.SizeOfImage),
+           .Filename = ToLower(Path), // Normalize path case as Windows paths are case-insensitive
+           .Relocations = std::move(Relocations)}
+-  , SectionInfo {.FileInfo = Info, .FileStartVA = Address, .BeginVA = Address, .EndVA = Address + Nt->OptionalHeader.SizeOfImage} {}
++  , SectionInfo {.FileInfo = Info, .FileStartVA = Address, .BeginVA = Address, .EndVA = Address + Nt->OptionalHeader.SizeOfImage}
++  , IsHybridCHPE {IsHybridCHPE} {}
+ 
+ FEXCore::ExecutableFileSectionInfo ImageTracker::HandleImageMap(std::string_view Path, uint64_t Address, bool MainImage) {
+   std::scoped_lock Lock(CTX.GetCodeInvalidationMutex());
+   const fextl::string ModuleName {BaseName(Path)};
+   const auto Module = reinterpret_cast<HMODULE>(Address);
+   auto* Nt = reinterpret_cast<ArchImageNtHeaders*>(RtlImageNtHeader(Module));
++  const bool HybridCHPE = IsCHPEOrARM64Image(Module, Nt);
+   MappedImageInfo* ImageInfo = nullptr;
+   {
+     auto Relocations = [&]() {
+@@ -152,7 +171,7 @@ FEXCore::ExecutableFileSectionInfo ImageTracker::HandleImageMap(std::string_view
+     }();
+     std::unique_lock Lk {ImagesLock};
+     auto [It, Inserted] = MappedImages.emplace(std::piecewise_construct, std::forward_as_tuple(Address),
+-                                               std::forward_as_tuple(Path, Address, Nt, std::move(Relocations)));
++                                               std::forward_as_tuple(Path, Address, Nt, std::move(Relocations), HybridCHPE));
+ 
+     if (!Inserted) {
+       return It->second.SectionInfo;
+@@ -185,13 +204,15 @@ FEXCore::ExecutableFileSectionInfo ImageTracker::HandleImageMap(std::string_view
+         CTX.SetCodeMapWriter(std::move(Writer));
+       }
+     }
+-    if (!ActiveCodeMapPath.empty()) {
+-      LoadAOTImages(*ImageInfo);
+-    }
++    if (!HybridCHPE) {
++      if (!ActiveCodeMapPath.empty()) {
++        LoadAOTImages(*ImageInfo);
++      }
+ 
+-    auto AOTImage = AOTImages.find(ID);
+-    if (AOTImage != AOTImages.end() && AOTImage->second.CacheFile) {
+-      CTX.GetCodeCache().EnableLoadedSection(nullptr, *AOTImage->second.CacheFile, ImageInfo->SectionInfo);
++      auto AOTImage = AOTImages.find(ID);
++      if (AOTImage != AOTImages.end() && AOTImage->second.CacheFile) {
++        CTX.GetCodeCache().EnableLoadedSection(nullptr, *AOTImage->second.CacheFile, ImageInfo->SectionInfo);
++      }
+     }
+   }
+ 
+@@ -244,10 +265,14 @@ void ImageTracker::HandleImageUnmap(uint64_t Address, uint64_t Size) {
+ std::optional<FEXCore::ExecutableFileSectionInfo> ImageTracker::LookupExecutableFileSection(uint64_t Address) {
+   std::shared_lock Lk {ImagesLock};
+   auto It = MappedImages.upper_bound(Address);
+-  if (It == MappedImages.begin() || std::prev(It)->second.SectionInfo.EndVA <= Address) {
++  if (It == MappedImages.begin()) {
++    return {};
++  }
++  const auto& Entry = std::prev(It)->second;
++  if (Entry.SectionInfo.EndVA <= Address || Entry.IsHybridCHPE) {
+     return {};
+   }
+-  return std::prev(It)->second.SectionInfo;
++  return Entry.SectionInfo;
+ }
+ 
+ int ImageTracker::OpenCodeMapFile() {
+diff --git a/Source/Windows/Common/ImageTracker.h b/Source/Windows/Common/ImageTracker.h
+index 438bcbc6f845102f8d3d20b08f0da1047e555896..1d1c6b26de27a9e48d9cbd8c700d0a2fa8f83828 100644
+--- a/Source/Windows/Common/ImageTracker.h
++++ b/Source/Windows/Common/ImageTracker.h
+@@ -32,6 +32,7 @@ using ArchImageLoadConfigDirectory = _IMAGE_LOAD_CONFIG_DIRECTORY32;
+ #endif
+ 
+ FEXCore::CodeMapFileId ComputeCodeMapId(std::string_view FileName, uint32_t TimeDateStamp, uint32_t SizeOfImage);
++bool IsCHPEOrARM64Image(HMODULE Module, ArchImageNtHeaders* Nt);
+ 
+ /**
+  * @brief Tracks mapped PE code images and handles their volatile metadata
+@@ -50,9 +51,10 @@ private:
+   struct MappedImageInfo {
+     FEXCore::ExecutableFileInfo Info;
+     FEXCore::ExecutableFileSectionInfo SectionInfo;
++    bool IsHybridCHPE {false};
+ 
+     MappedImageInfo(std::string_view Path, uint64_t Address, ArchImageNtHeaders* Nt,
+-                    fextl::robin_map<uint32_t, FEXCore::GuestRelocationType> Relocations);
++                    fextl::robin_map<uint32_t, FEXCore::GuestRelocationType> Relocations, bool IsHybridCHPE);
+   };
+ 
+   struct AOTImageInfo {

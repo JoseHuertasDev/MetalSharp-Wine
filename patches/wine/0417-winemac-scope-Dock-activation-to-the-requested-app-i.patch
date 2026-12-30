@@ -1,0 +1,22 @@
+From 77eed71f125a34da025097de1259bbbbae2f3a44 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Tue, 29 Dec 2026 23:55:54 -0300
+Subject: [PATCH] winemac: scope Dock activation to the requested app in a
+ shared prefix
+
+
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 92e72f1337194cd2d26377bbbf5d1da8b7021c5a..2d0e1926b9c0156cdaeda8c092172622acae9ac6 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -2831,6 +2831,10 @@ - (void) wineHostAppDidActivate:(NSNotification *)note
+             return;
+         }
+ 
++        /* A shared prefix can contain more than one game. Older hosts omit the list. */
++        NSArray *targets = note.userInfo[@"ActivatingAppTargets"];
++        if (targets && ![targets containsObject:@([NSProcessInfo processInfo].processIdentifier)]) return;
++
+         hostApp = [self matchingOtherWineAppForUserInfo:note.userInfo];
+         if (!hostApp) return;
+ 

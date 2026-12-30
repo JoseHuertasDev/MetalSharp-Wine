@@ -1,0 +1,26 @@
+From 4e7078bea6aaf12c790d456b5c13bd8385ad283f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Tue, 29 Dec 2026 22:37:48 -0300
+Subject: [PATCH] Windows/Common: stop applying MonoHacks to Wine Mono runtime
+ DLLs
+
+
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index ddf3362d170707f099aa33b51e905f137de55825..4b6e968409407ca8e3cc9b2a2a3619b751dddd25 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -181,13 +181,9 @@ void InvalidationTracker::HandleProcessExecuteFlagsChange(ULONG Flags) {
+ }
+ 
+ static bool IsMonoRuntimeImage(std::string_view Name) {
+-  static constexpr std::array<std::string_view, 6> MonoImages {
++  static constexpr std::array<std::string_view, 2> MonoImages {
+     "mono-2.0-bdwgc.dll",
+     "mono.dll",
+-    "libmono-2.0-x86_64.dll",
+-    "libmono-2.0-x86.dll",
+-    "libmono-2.0.dll",
+-    "mono-2.0.dll",
+   };
+   for (const auto Candidate : MonoImages) {
+     if (EqualsIgnoreCaseASCII(Name, Candidate)) {

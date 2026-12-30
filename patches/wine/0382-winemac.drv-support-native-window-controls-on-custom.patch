@@ -1,0 +1,186 @@
+From 5da369bd9a97eb99c63a79491819666373ecff9c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 16 Dec 2026 19:28:16 -0300
+Subject: [PATCH] winemac.drv: support native window controls on custom-frame
+ WM_NCCALCSIZE windows
+
+
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 4e9ef3cb686964a98f7e218e6948e7a017819399..997ffe42649c499a01cf7a0b5a04fdd16223e1c0 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -2154,6 +2154,9 @@ - (void) handleMouseButton:(NSEvent*)theEvent
+                     NSPoint nspoint = [self flippedMouseLocation:NSPointFromCGPoint(pt)];
+                     NSRect contentRect = [window contentRectForFrameRect:[window frame]];
+                     process = NSMouseInRect(nspoint, contentRect, NO);
++                    if (process && ([window styleMask] & NSWindowStyleMaskFullSizeContentView) &&
++                        [(WineWindow*)window isPointInStandardWindowButton:nspoint])
++                        process = FALSE;
+                     if (process && ([window styleMask] & NSWindowStyleMaskResizable) &&
+                         (!macdrv_cocoa_fullscreen_available() ||
+                          !([window styleMask] & NSWindowStyleMaskFullScreen)))
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index 288f0fd8be008ef81b256ea9849916d3703f71b5..03a8723954eaf55d0232aa136fe308b775dee80b 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -107,5 +107,6 @@ - (WineWindow*) ancestorWineWindow;
+     - (void) updateForCursorClipping;
+ 
+     - (void) setRetinaMode:(BOOL)mode;
++    - (BOOL) isPointInStandardWindowButton:(NSPoint)screenPoint;
+ 
+ @end
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 81a8e82e3f5edd54e739222ba73868b913ce4131..5348a73aab0242644e387c6ce069f651806815e5 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -78,6 +78,7 @@ static NSUInteger style_mask_for_features(const struct macdrv_window_features* w
+     if (wf->title_bar)
+     {
+         style_mask = NSWindowStyleMaskTitled;
++        if (wf->transparent_titlebar) style_mask |= NSWindowStyleMaskFullSizeContentView;
+         if (wf->close_button) style_mask |= NSWindowStyleMaskClosable;
+         if (wf->minimize_button) style_mask |= NSWindowStyleMaskMiniaturizable;
+         if (wf->resizable || wf->maximize_button) style_mask |= NSWindowStyleMaskResizable;
+@@ -971,6 +972,8 @@ + (WineWindow*) createWindowWithFeatures:(const struct macdrv_window_features*)w
+         [window setHidesOnDeactivate:NO];
+         [window setReleasedWhenClosed:NO];
+ 
++        [window setTitlebarAppearsTransparent:wf->transparent_titlebar];
++        [window setTitleVisibility:(wf->transparent_titlebar ? NSWindowTitleHidden : NSWindowTitleVisible)];
+         [window disableCursorRects];
+         [window setShowsResizeIndicator:NO];
+         [window setHasShadow:wf->shadow];
+@@ -1107,11 +1110,30 @@ - (void) adjustFullScreenBehavior:(NSWindowCollectionBehavior)behavior
+         }
+     }
+ 
++    - (BOOL) isPointInStandardWindowButton:(NSPoint)screenPoint
++    {
++        static const NSWindowButton buttons[] = {
++            NSWindowCloseButton,
++            NSWindowMiniaturizeButton,
++            NSWindowZoomButton,
++            NSWindowFullScreenButton,
++        };
++        NSPoint winPt = [self convertRectFromScreen:NSMakeRect(screenPoint.x, screenPoint.y, 0, 0)].origin;
++        for (int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
++        {
++            NSButton* button = [self standardWindowButton:buttons[i]];
++            if (button && ![button isHidden] && [button superview] &&
++                [button hitTest:[button.superview convertPoint:winPt fromView:nil]])
++                return YES;
++        }
++        return NO;
++    }
++
+     - (void) setWindowFeatures:(const struct macdrv_window_features*)wf
+     {
+         static const NSUInteger usedStyles = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
+                                              NSWindowStyleMaskResizable | NSWindowStyleMaskUtilityWindow | NSWindowStyleMaskBorderless |
+-                                             NSWindowStyleMaskNonactivatingPanel;
++                                             NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskFullSizeContentView;
+         NSUInteger currentStyle = [self styleMask];
+         NSUInteger newStyle = style_mask_for_features(wf) | (currentStyle & ~usedStyles);
+         newStyle = macdrv_cocoa_fullscreen_style(self, newStyle);
+@@ -1157,6 +1179,8 @@ - (void) setWindowFeatures:(const struct macdrv_window_features*)wf
+         }
+ 
+         resizable = wf->resizable;
++        [self setTitlebarAppearsTransparent:wf->transparent_titlebar];
++        [self setTitleVisibility:(wf->transparent_titlebar ? NSWindowTitleHidden : NSWindowTitleVisible)];
+         [self adjustFeaturesForState];
+         [self setHasShadow:wf->shadow];
+     }
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 9f57ca6b19c481ddd99cc199d7cb0fc3404ff12f..9a8800f75802df32ed61c8ac0e0b96196efef527 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -513,6 +513,7 @@ extern int macdrv_register_hot_key(WineEventQueue *queue, unsigned int vkey, uns
+ /* window */
+ struct macdrv_window_features {
+     unsigned int    title_bar:1;
++    unsigned int    transparent_titlebar:1;
+     unsigned int    close_button:1;
+     unsigned int    minimize_button:1;
+     unsigned int    resizable:1;
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 8a1ea4c41b377f673f1f28a6cb22e3340655431d..3bb9fa133f593afca86d14a2f9520fb1c21cfb26 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -111,6 +111,22 @@ static struct macdrv_window_features get_window_features_for_style(DWORD style,
+     return wf;
+ }
+ 
++static BOOL rect_covers_monitor(const RECT *rect)
++{
++    MONITORINFO info = {.cbSize = sizeof(info)};
++    HMONITOR monitor;
++    UINT context;
++    BOOL ret;
++
++    context = NtUserSetThreadDpiAwarenessContext(NTUSER_DPI_PER_MONITOR_AWARE_V2);
++    ret = (monitor = NtUserMonitorFromRect(rect, MONITOR_DEFAULTTONEAREST)) && NtUserGetMonitorInfo(monitor, &info);
++    NtUserSetThreadDpiAwarenessContext(context);
++
++    return ret && rect->right - rect->left >= info.rcMonitor.right - info.rcMonitor.left &&
++           rect->bottom - rect->top >= info.rcMonitor.bottom - info.rcMonitor.top;
++}
++
++
+ /***********************************************************************
+  *              get_cocoa_window_features
+  */
+@@ -119,7 +135,26 @@ static struct macdrv_window_features get_cocoa_window_features(struct macdrv_win
+     struct macdrv_window_features wf = {0};
+ 
+     if (ex_style & WS_EX_NOACTIVATE) wf.prevents_app_activation = TRUE;
+-    if (EqualRect(&data->rects.window, &data->rects.visible)) return wf;
++    if (EqualRect(&data->rects.window, &data->rects.visible))
++    {
++        /* Apps using WM_NCCALCSIZE for custom titlebars keep WS_CAPTION + system window
++         * controls while collapsing the Win32 non-client frame; give them a transparent
++         * Cocoa titlebar (FullSizeContentView) so close/minimize/zoom and resize work
++         * natively without shifting the client area or breaking borderless fullscreen games. */
++        if (!IsRectEmpty(&data->rects.window) && !data->shaped && !data->fullscreen &&
++            (style & WS_CAPTION) == WS_CAPTION &&
++            (style & (WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) &&
++            !(style & WS_CHILD) &&
++            !(ex_style & (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) &&
++            (data->rects.window.right - data->rects.window.left) >= 200 &&
++            (data->rects.window.bottom - data->rects.window.top) >= 120 &&
++            !rect_covers_monitor(&data->rects.window))
++        {
++            wf = get_window_features_for_style(style, ex_style, FALSE);
++            wf.transparent_titlebar = TRUE;
++        }
++        return wf;
++    }
+ 
+     return get_window_features_for_style(style, ex_style, data->shaped);
+ }
+@@ -1806,22 +1841,11 @@ BOOL macdrv_GetWindowStyleMasks(HWND hwnd, UINT style, UINT ex_style, UINT *styl
+  */
+ static BOOL captioned_window_covers_screen(const struct macdrv_win_data *data, unsigned int style)
+ {
+-    const RECT *rect = &data->rects.window;
+-    MONITORINFO info = {.cbSize = sizeof(info)};
+-    HMONITOR monitor;
+-    UINT context;
+-    BOOL ret;
+-
+     if (!native_fullscreen_captioned) return FALSE;
+     if ((style & WS_CAPTION) != WS_CAPTION || (style & (WS_CHILD | WS_MINIMIZE | WS_MAXIMIZE))) return FALSE;
+-    if (data->rects.visible.top <= rect->top) return FALSE;
++    if (data->rects.visible.top <= data->rects.window.top) return FALSE;
+ 
+-    context = NtUserSetThreadDpiAwarenessContext(NTUSER_DPI_PER_MONITOR_AWARE_V2);
+-    ret = (monitor = NtUserMonitorFromRect(rect, MONITOR_DEFAULTTONEAREST)) && NtUserGetMonitorInfo(monitor, &info);
+-    NtUserSetThreadDpiAwarenessContext(context);
+-
+-    return ret && rect->right - rect->left >= info.rcMonitor.right - info.rcMonitor.left &&
+-           rect->bottom - rect->top >= info.rcMonitor.bottom - info.rcMonitor.top;
++    return rect_covers_monitor(&data->rects.window);
+ }
+ 
+ 

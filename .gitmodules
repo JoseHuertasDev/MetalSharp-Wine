@@ -1,12 +1,12 @@
 [submodule "src/wine"]
 	path = src/wine
-	url = https://github.com/metalsharp/MetalSharp-Wine.git
-	branch = source/wine
+	url = https://github.com/JoseHuertasDev/MetalSharp-Wine.git
+	branch = blackwine/wine
 	shallow = true
 [submodule "src/FEX"]
 	path = src/FEX
-	url = https://github.com/metalsharp/MetalSharp-Wine.git
-	branch = source/fex
+	url = https://github.com/JoseHuertasDev/MetalSharp-Wine.git
+	branch = blackwine/fex
 [submodule "src/winemetalgl"]
 	path = src/winemetalgl
 	url = https://github.com/metalsharp/MetalSharp-Wine.git

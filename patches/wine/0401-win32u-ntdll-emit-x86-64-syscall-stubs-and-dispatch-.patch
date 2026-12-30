@@ -1,0 +1,186 @@
+From 72a575e6ea9ae89ab9719eb1f1449c7eda26644d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 23 Dec 2026 11:15:38 -0300
+Subject: [PATCH] win32u, ntdll: emit x86-64 syscall stubs and dispatch for
+ win32u on ARM64EC
+
+Emit x86-64 syscall; ret (0f 05 c3) thunks in win32u.dll for all win32u syscalls (0x1000..0x1603), register the ARM64EC syscall table in ntdll via __wine_arm64ec_win32u_syscalls, and extend dispatch_syscall, arm64x_check_call, and invoke_arm64ec_syscall to handle >= 0x1000 syscall IDs. Fixes apps that scan win32u.dll exports for x86-64 syscall; ret gadgets (eliminates MW4 ~30s freeze / 120s watchdog 0x00001337).
+
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index f4f110aacf0b1714a828ae356f54fd449274609b..37a559f75fe8dbbb23d673b4741b1ef0ed956d0f 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1780,6 +1780,7 @@
+ @ extern -private __wine_unix_call_dispatcher
+ @ extern -private -arch=arm64ec __wine_unix_call_dispatcher_arm64ec
+ @ extern -private -arch=arm64ec __wine_qpc_arm64_info
++@ extern -private -arch=arm64ec __wine_arm64ec_win32u_syscalls
+ @ extern -private __wine_unixlib_handle
+ @ extern __wine_user_shared_data
+ 
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index 073d6b3a5e1bfbeb370f8995283c11bd64a5765a..20cdf9c944cfaff0c50718e095bd848973473820 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -1093,6 +1093,14 @@ asm( ".section .rdata, \"dr\"\n\t"
+ #undef SYSCALL_ENTRY
+      ".text" );
+ 
++struct arm64ec_syscall_table
++{
++    const void * const *syscalls;
++    unsigned int count;
++};
++
++struct arm64ec_syscall_table __wine_arm64ec_win32u_syscalls = { 0 };
++
+ 
+ /***********************************************************************
+  *           LdrpGetX64Information
+@@ -1466,7 +1474,10 @@ __ASM_GLOBAL_FUNC( "#KiUserEmulationDispatcher",
+  */
+ static void dispatch_syscall( ARM64_NT_CONTEXT *context )
+ {
+-    if (context->X8 < __nb_syscalls)  /* syscall number in rax */
++    unsigned int win32u_count = __atomic_load_n( &__wine_arm64ec_win32u_syscalls.count, __ATOMIC_ACQUIRE );
++
++    if (context->X8 < __nb_syscalls ||
++        (context->X8 >= 0x1000 && context->X8 - 0x1000 < win32u_count && __wine_arm64ec_win32u_syscalls.syscalls))
+     {
+         context->X0 = context->X4;  /* get first param from r10 */
+         context->X4 = context->Pc;  /* and save return address to syscall thunk */
+@@ -2150,7 +2161,7 @@ static void __attribute__((naked)) arm64x_check_call(void)
+          "ldr w17, .Lsyscall_seq\n\t"
+          "cmp w16, w17\n\t"
+          "b.ne .Ljmp\n\t"
+-         "ubfx x9, x16, #32, #12\n\t"       /* syscall number */
++         "lsr x9, x16, #32\n\t"             /* syscall number */
+          "ldr x16, [x11, #8]\n\t"
+          "ldr x17, .Lsyscall_seq + 8\n\t"
+          "cmp x16, x17\n\t"
+@@ -2160,10 +2171,22 @@ static void __attribute__((naked)) arm64x_check_call(void)
+          "cmp x16, x17\n\t"
+          "b.ne .Lexit\n\t"
+          "cmp x9, #%0\n\t"
+-         "b.hs .Lexit\n\t"
++         "b.hs .Lwin32u_syscall\n\t"
+          "adr x11, arm64ec_syscalls\n\t"
+          "ldr x11, [x11, x9, lsl #3]\n\t"
+          "ret\n"
++         ".Lwin32u_syscall:\n\t"
++         "subs x9, x9, #0x1000\n\t"
++         "b.lo .Lexit\n\t"
++         "adrp x17, __wine_arm64ec_win32u_syscalls\n\t"
++         "add x17, x17, :lo12:__wine_arm64ec_win32u_syscalls\n\t"
++         "ldr w16, [x17, #8]\n\t"
++         "cmp x9, x16\n\t"
++         "b.hs .Lexit\n\t"
++         "ldr x17, [x17]\n\t"
++         "cbz x17, .Lexit\n\t"
++         "ldr x11, [x17, x9, lsl #3]\n\t"
++         "ret\n"
+          /* check for jmp sequence, after an optional hot-patch lea 0x0(%rsp),%rsp: MetalSharp gives the
+           * x64-visible entry points of system DLLs that prologue and a plain jump, as x86_64 Windows and
+           * x86_64 Wine have, in place of the linker's fast-forward sequence */
+diff --git a/dlls/ntdll/signal_x86_64.c b/dlls/ntdll/signal_x86_64.c
+index 6d8d364988b927e47cdf4b7855e0e2bece176fa1..4c25cf9439ff11a2c328a871204a781d6fae841e 100644
+--- a/dlls/ntdll/signal_x86_64.c
++++ b/dlls/ntdll/signal_x86_64.c
+@@ -133,9 +133,15 @@ __ASM_GLOBAL_FUNC( invoke_arm64ec_syscall,
+                    "movq %r10,8(%rsp)\n\t"  /* ret address to syscall thunk */
+                    "popq %r10\n\t"          /* remove ret address to thunk caller */
+                    "movq %r10,8(%rsp)\n\t"  /* and save it */
++                   "cmpq $0x1000,%rax\n\t"
++                   "jae 1f\n\t"
+                    "leaq arm64ec_syscalls(%rip),%r10\n\t"
+                    "callq *(%r10,%rax,8)\n\t"
+-                   "movq (%rsp),%r10\n\t"
++                   "jmp 2f\n"
++                   "1:\tsubq $0x1000,%rax\n\t"
++                   "movq __wine_arm64ec_win32u_syscalls(%rip),%r10\n\t"
++                   "callq *(%r10,%rax,8)\n"
++                   "2:\tmovq (%rsp),%r10\n\t"
+                    "pushq 8(%rsp)\n\t"      /* restore ret to caller */
+                    "pushq %r10\n\t"         /* and return to syscall thunk */
+                    "ret" )
+diff --git a/dlls/win32u/Makefile.in b/dlls/win32u/Makefile.in
+index 454fb2555bc8afa89431184eb8f877159dade48b..4622b7e31b7f4c6cb67185228e129857aba16bb9 100644
+--- a/dlls/win32u/Makefile.in
++++ b/dlls/win32u/Makefile.in
+@@ -50,6 +50,7 @@ SOURCES = \
+ 	scroll.c \
+ 	spy.c \
+ 	syscall.c \
++	syscall_x86_64.c \
+ 	sysparams.c \
+ 	systray.c \
+ 	vertical.c \
+diff --git a/dlls/win32u/main.c b/dlls/win32u/main.c
+index c2232aad47773b1309b1ca36408286135759d8b8..f57263fbd8b43f8cc68018fbcd5817e1ffea46db 100644
+--- a/dlls/win32u/main.c
++++ b/dlls/win32u/main.c
+@@ -2580,6 +2580,19 @@ HWND SYSCALL_API NtUserWindowFromPoint( LONG x, LONG y )
+ #define SYSCALL_STUB(name) NTSTATUS SYSCALL_API name(void) { SYSCALL_FUNC( name ); }
+ ALL_SYSCALL_STUBS
+ 
++extern const void * const arm64ec_win32u_syscalls[];
++asm( ".section .rdata, \"dr\"\n\t"
++     ".balign 8\n\t"
++     "arm64ec_win32u_syscalls:\n\t"
++#define SYSCALL_ENTRY(id,name,args) ".quad \"#" #name "$hp_target\"\n\t"
++     ALL_SYSCALLS
++#undef SYSCALL_ENTRY
++     ".text" );
++
++#define SYSCALL_ENTRY(id,name,args) 1 +
++static const unsigned int arm64ec_win32u_nb_syscalls = ALL_SYSCALLS 0;
++#undef SYSCALL_ENTRY
++
+ #else /*  __arm64ec__ */
+ 
+ #ifdef _WIN64
+@@ -2606,8 +2619,19 @@ BOOL WINAPI DllMain( HINSTANCE inst, DWORD reason, void *reserved )
+     {
+     case DLL_PROCESS_ATTACH:
+         LdrDisableThreadCalloutsForDll( inst );
+-        if (__wine_syscall_dispatcher) break;  /* already set through Wow64Transition */
+         LdrGetDllHandle( NULL, 0, &ntdll_name, &ntdll );
++#ifdef __arm64ec__
++        {
++            struct { const void * const *syscalls; unsigned int count; } *win32u_table;
++            win32u_table = RtlFindExportedRoutineByName( ntdll, "__wine_arm64ec_win32u_syscalls" );
++            if (win32u_table)
++            {
++                win32u_table->syscalls = arm64ec_win32u_syscalls;
++                __atomic_store_n( &win32u_table->count, arm64ec_win32u_nb_syscalls, __ATOMIC_RELEASE );
++            }
++        }
++#endif
++        if (__wine_syscall_dispatcher) break;  /* already set through Wow64Transition */
+         dispatcher_ptr = RtlFindExportedRoutineByName( ntdll, "__wine_syscall_dispatcher" );
+         __wine_syscall_dispatcher = *dispatcher_ptr;
+         __wine_init_unix_call();
+diff --git a/dlls/win32u/syscall_x86_64.c b/dlls/win32u/syscall_x86_64.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e6ce9cb1723c6437783788c78417a85524ce5ca
+--- /dev/null
++++ b/dlls/win32u/syscall_x86_64.c
+@@ -0,0 +1,18 @@
++/*
++ * x86-64 win32u syscall thunks for ARM64EC
++ */
++
++#if 0
++#pragma makedep arm64ec_x64
++#endif
++
++#ifdef __arm64ec_x64__
++
++#include "wine/asm.h"
++#include "win32syscalls.h"
++
++#define SYSCALL_ENTRY(id,name,args) __ASM_SYSCALL_FUNC( id, name )
++ALL_SYSCALLS
++#undef SYSCALL_ENTRY
++
++#endif

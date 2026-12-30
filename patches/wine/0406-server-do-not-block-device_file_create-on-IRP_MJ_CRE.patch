@@ -1,0 +1,38 @@
+From 840df6d5220ac19e251eaf4290a83d5c526403c4 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Thu, 24 Dec 2026 17:56:48 -0300
+Subject: [PATCH] server: do not block device_file_create on IRP_MJ_CREATE
+ completion
+
+
+diff --git a/server/device.c b/server/device.c
+index ba5d1b0992e6036701984498aaf772d0979fe76c..06cf14fca3d8049ce6a3667c18184ec0f63cb3cd 100644
+--- a/server/device.c
++++ b/server/device.c
+@@ -646,11 +646,14 @@ static void queue_irp( struct device_file *file, const union irp_params *params,
+     struct irp_call *irp = create_irp( file, params, async );
+     if (!irp) return;
+ 
+-    fd_queue_async( file->fd, async, ASYNC_TYPE_WAIT );
+-    irp->async = (struct async *)grab_object( async );
++    if (async)
++    {
++        fd_queue_async( file->fd, async, ASYNC_TYPE_WAIT );
++        irp->async = (struct async *)grab_object( async );
++    }
+     add_irp_to_queue( file->device->manager, irp, current );
+     release_object( irp );
+-    async_set_unknown_status( async );
++    if (async) async_set_unknown_status( async );
+ }
+ 
+ static enum server_fd_type device_file_get_fd_type( struct fd *fd )
+@@ -697,7 +700,7 @@ static void device_file_create( struct fd *fd, struct async *async, unsigned int
+     params.create.sharing = sharing;
+     params.create.options = options;
+     params.create.device = get_kernel_object_ptr( file->device->manager, &file->device->obj );
+-    queue_irp( file, &params, async );
++    queue_irp( file, &params, NULL );
+ }
+ 
+ static void device_file_read( struct fd *fd, struct async *async, file_pos_t pos )

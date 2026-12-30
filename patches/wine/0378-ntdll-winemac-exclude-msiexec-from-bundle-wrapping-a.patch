@@ -1,0 +1,66 @@
+From a7e61fca86fb8788741f216a1cda3e87bfc4abfc Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 16 Dec 2026 14:37:52 -0300
+Subject: [PATCH] ntdll,winemac: exclude msiexec from bundle wrapping and
+ fallback app menu title
+
+
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index 5d57c9724db9a6b1554804248f4d893f43940960..1f98a010931336ccc23e854799d7118e9bfa8967 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -608,7 +608,7 @@ static BOOL is_system_helper_program( const char *image_path )
+ {
+     const char *base, *slash, *bslash;
+     static const char * const helpers[] = {
+-        "wineboot", "services", "winedevice", "plugplay", "rpcss",
++        "wineboot", "msiexec", "services", "winedevice", "plugplay", "rpcss",
+         "svchost", "explorer", "conhost", "winemenubuilder", "rundll32",
+         "fexofflinecompiler64", "fexofflinecompiler32", NULL
+     };
+@@ -3156,15 +3156,20 @@ static void reexec_loader( int argc, char *argv[], char *extra_arg )
+         const char *display_name = (env_name && *env_name) ? env_name : NULL;
+         char *bundle_loader = NULL;
+ 
+-        if (!display_name && new_argv[2] && !is_system_helper_program( new_argv[2] ))
+-            display_name = extracted = extract_app_name( new_argv[2] );
+-
+-        if (display_name)
+-            bundle_loader = create_app_bundle_loader( wineloader, display_name, env_cat, env_icon );
++        if (new_argv[2] && !is_system_helper_program( new_argv[2] ))
++        {
++            if (!display_name)
++                display_name = extracted = extract_app_name( new_argv[2] );
++            if (display_name)
++                bundle_loader = create_app_bundle_loader( wineloader, display_name, env_cat, env_icon );
++        }
+ 
+-        unsetenv( "BLACKWINE_APP_NAME" );
+-        unsetenv( "BLACKWINE_APP_CATEGORY" );
+-        unsetenv( "BLACKWINE_APP_ICON" );
++        if (bundle_loader)
++        {
++            unsetenv( "BLACKWINE_APP_NAME" );
++            unsetenv( "BLACKWINE_APP_CATEGORY" );
++            unsetenv( "BLACKWINE_APP_ICON" );
++        }
+         free( extracted );
+ 
+         loader_exec( new_argv, machine, bundle_loader );
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 2c81079f9ac43650899fcc8890117d9c5577828c..bea1d171d6dc2451d7eb92f61fead5702646e4b6 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -637,6 +637,12 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+ 
+             // Application menu
+             bundleName = [[NSBundle mainBundle] objectForInfoDictionaryKey:(NSString*)kCFBundleNameKey];
++            if (![bundleName length])
++            {
++                const char* envName = getenv("BLACKWINE_APP_NAME");
++                if (envName && *envName)
++                    bundleName = [NSString stringWithUTF8String:envName];
++            }
+             NSString* appMenuTitle = [bundleName length] ? bundleName : WineLocalizedString(STRING_MENU_WINE);
+             submenu = [[[NSMenu alloc] initWithTitle:appMenuTitle] autorelease];
+ 

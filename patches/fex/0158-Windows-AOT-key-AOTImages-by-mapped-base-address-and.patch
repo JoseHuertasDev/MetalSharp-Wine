@@ -1,0 +1,123 @@
+From adbcac3be24a40daf8c735563d162b8776a384bf Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Mon, 28 Dec 2026 09:14:03 -0300
+Subject: [PATCH] Windows/AOT: key AOTImages by mapped base address and skip
+ packed PEs
+
+
+diff --git a/Source/Tools/FEXOfflineCompiler/Main.cpp b/Source/Tools/FEXOfflineCompiler/Main.cpp
+index 334bc00e88df3e2c7295d5cbdb864fcdc4d06b3b..8b2749ba3779a4e2efa6ae5f5888674c5823c8aa 100644
+--- a/Source/Tools/FEXOfflineCompiler/Main.cpp
++++ b/Source/Tools/FEXOfflineCompiler/Main.cpp
+@@ -347,6 +347,12 @@ static std::optional<uint64_t> TryMapImage(FEX::Windows::InvalidationTracker& In
+       return std::nullopt;
+     }
+ 
++    if (FEX::Windows::IsPackedPEImage(Nt)) {
++      LogMan::Msg::IFmt("Skipping packed/self-unpacking image for AOT cache: {}", Info.Filename);
++      UnmapViewOfFile(Mapping);
++      return std::nullopt;
++    }
++
+     const auto DiskId = FEX::Windows::ComputeCodeMapId(FEX::Windows::BaseName(Info.Filename), Nt->FileHeader.TimeDateStamp,
+                                                        Nt->OptionalHeader.SizeOfImage);
+     if (DiskId != ID) {
+diff --git a/Source/Windows/Common/ImageTracker.cpp b/Source/Windows/Common/ImageTracker.cpp
+index 43885014f6321fcc8ba5995853f76f3eb86879d9..3b660908ded4d735ff64a216b18ba0fc2f1e8e78 100644
+--- a/Source/Windows/Common/ImageTracker.cpp
++++ b/Source/Windows/Common/ImageTracker.cpp
+@@ -70,6 +70,21 @@ bool IsCHPEOrARM64Image(HMODULE Module, ArchImageNtHeaders* Nt) {
+   return false;
+ }
+ 
++bool IsPackedPEImage(const ArchImageNtHeaders* Nt) {
++  if (!Nt) {
++    return false;
++  }
++  const auto* Sections = IMAGE_FIRST_SECTION(Nt);
++  const auto NumSections = Nt->FileHeader.NumberOfSections;
++  for (WORD i = 0; i < NumSections; ++i) {
++    const auto& Sec = Sections[i];
++    if ((Sec.Characteristics & IMAGE_SCN_MEM_EXECUTE) && Sec.Misc.VirtualSize > 0 && Sec.SizeOfRawData == 0) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ static void LoadImageVolatileMetadata(fextl::set<uint64_t>& VolatileInstructions, FEXCore::IntervalList<uint64_t>& VolatileValidRanges,
+                                       HMODULE Module, ArchImageNtHeaders* Nt, uint64_t Address, uint64_t EndAddress) {
+   ULONG Size;
+@@ -160,7 +175,7 @@ FEXCore::ExecutableFileSectionInfo ImageTracker::HandleImageMap(std::string_view
+   const fextl::string ModuleName {BaseName(Path)};
+   const auto Module = reinterpret_cast<HMODULE>(Address);
+   auto* Nt = reinterpret_cast<ArchImageNtHeaders*>(RtlImageNtHeader(Module));
+-  const bool HybridCHPE = IsCHPEOrARM64Image(Module, Nt);
++  const bool HybridCHPE = IsCHPEOrARM64Image(Module, Nt) || IsPackedPEImage(Nt);
+   MappedImageInfo* ImageInfo = nullptr;
+   {
+     auto Relocations = [&]() {
+@@ -209,7 +224,7 @@ FEXCore::ExecutableFileSectionInfo ImageTracker::HandleImageMap(std::string_view
+         LoadAOTImages(*ImageInfo);
+       }
+ 
+-      auto AOTImage = AOTImages.find(ID);
++      auto AOTImage = AOTImages.find(Address);
+       if (AOTImage != AOTImages.end() && AOTImage->second.CacheFile) {
+         CTX.GetCodeCache().EnableLoadedSection(nullptr, *AOTImage->second.CacheFile, ImageInfo->SectionInfo);
+       }
+@@ -249,9 +264,7 @@ void ImageTracker::HandleImageUnmap(uint64_t Address, uint64_t Size) {
+ 
+   std::unique_lock Lk {ImagesLock};
+   if (auto It = MappedImages.find(Address); It != MappedImages.end()) {
+-    const auto ID = FEXCore::CodeMap::GetBaseFilename(It->second.Info, false);
+-    if (auto AOTIt = AOTImages.find(ID); AOTIt != AOTImages.end() && AOTIt->second.CacheFile &&
+-        AOTIt->second.CacheFile->GuestBase == Address) {
++    if (auto AOTIt = AOTImages.find(Address); AOTIt != AOTImages.end() && AOTIt->second.CacheFile) {
+       void* MappedFileBase = AOTIt->second.CacheFile->MappedFile.data();
+       AOTImages.erase(AOTIt);
+       if (MappedFileBase) {
+@@ -290,6 +303,11 @@ void ImageTracker::LoadAOTImages(MappedImageInfo& ImageInfo) {
+     return;
+   }
+ 
++  const uint64_t Address = ImageInfo.SectionInfo.FileStartVA;
++  if (AOTImages.contains(Address)) {
++    return;
++  }
++
+   auto ID = FEXCore::CodeMap::GetBaseFilename(ImageInfo.Info, false);
+   const uint64_t CodeCacheConfigId = CTX.GetCodeCache().GetConfigId();
+   const auto AnsiPath = fmt::format("\\??\\{}cache\\{}-{:016x}", GetNormalizedCacheDir(), ID, CodeCacheConfigId);
+@@ -313,8 +331,8 @@ void ImageTracker::LoadAOTImages(MappedImageInfo& ImageInfo) {
+         auto MappedCache = CTX.GetCodeCache().LoadCache(CacheSpan, ImageInfo.Info, ImageInfo.SectionInfo.FileStartVA);
+         if (MappedCache) {
+           CTX.GetCodeCache().RegisterMappedCodeBuffer(*MappedCache);
+-          AOTImages[ID] = {.CacheFile = std::move(MappedCache)};
+-          LogMan::Msg::IFmt("Loaded cache: {}", ID);
++          AOTImages.emplace(Address, AOTImageInfo {.CacheFile = std::move(MappedCache)});
++          LogMan::Msg::IFmt("Loaded cache: {} @ {:X}", ID, Address);
+         } else {
+           NtUnmapViewOfSection(NtCurrentProcess(), LoadAddress);
+           LogMan::Msg::EFmt("Failed to load cache: {}", ID);
+diff --git a/Source/Windows/Common/ImageTracker.h b/Source/Windows/Common/ImageTracker.h
+index 1d1c6b26de27a9e48d9cbd8c700d0a2fa8f83828..31507cc92b3b418c213d43ba8e4c3c39b9c9ca25 100644
+--- a/Source/Windows/Common/ImageTracker.h
++++ b/Source/Windows/Common/ImageTracker.h
+@@ -33,6 +33,7 @@ using ArchImageLoadConfigDirectory = _IMAGE_LOAD_CONFIG_DIRECTORY32;
+ 
+ FEXCore::CodeMapFileId ComputeCodeMapId(std::string_view FileName, uint32_t TimeDateStamp, uint32_t SizeOfImage);
+ bool IsCHPEOrARM64Image(HMODULE Module, ArchImageNtHeaders* Nt);
++bool IsPackedPEImage(const ArchImageNtHeaders* Nt);
+ 
+ /**
+  * @brief Tracks mapped PE code images and handles their volatile metadata
+@@ -70,7 +71,7 @@ private:
+ 
+   std::shared_mutex ImagesLock;
+   std::map<uint64_t, MappedImageInfo> MappedImages;
+-  std::map<fextl::string, AOTImageInfo> AOTImages;
++  std::map<uint64_t, AOTImageInfo> AOTImages;
+ 
+   std::string ActiveCodeMapPath;
+   bool IsGeneratingCache;
