@@ -155,8 +155,14 @@
         BOOL down = (typeMask & (NSEventMaskLeftMouseDown |
                                  NSEventMaskRightMouseDown |
                                  NSEventMaskOtherMouseDown)) != 0;
+        /* NSStatusItem can deliver a rightMouseDown/Up pair with buttonNumber
+           zero. The event type still identifies the physical button. */
+        NSInteger button = nsevent.buttonNumber;
+        if (typeMask & (NSEventMaskRightMouseDown | NSEventMaskRightMouseUp)) button = 1;
+        else if (typeMask & (NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp)) button = 0;
+
         if (down) [self activateForStatusItemClick];
-        [self postButton:nsevent.buttonNumber down:down count:nsevent.clickCount
+        [self postButton:button down:down count:nsevent.clickCount
                    point:cgpoint_win_from_mac_screen(point) restore:NO];
     }
 
@@ -179,16 +185,43 @@
         [self postButton:0 down:NO count:1 point:point restore:YES];
     }
 
+    - (void) reopenHost:(NSRunningApplication*)host
+    {
+        if (!item || !host || host.terminated || !host.bundleURL) return;
+
+        /* Reopen the existing Dock app through Launch Services. An accessory
+           process cannot take the foreground from another app across Spaces. */
+        NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+        config.createsNewApplicationInstance = NO;
+        config.allowsRunningApplicationSubstitution = NO;
+        config.addsToRecentItems = NO;
+        config.promptsUserIfNeeded = NO;
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:host.bundleURL configuration:config
+            completionHandler:^(NSRunningApplication *app, NSError *error) {
+                if (error && !host.terminated) [self restoreLauncher:nil];
+            }];
+    }
+
+    - (void) showLauncher:(NSMenuItem*)sender
+    {
+        [self reopenHost:sender.representedObject];
+    }
+
     - (void) quitLauncher:(NSMenuItem*)sender
     {
         NSRunningApplication *host = sender.representedObject;
         if (item && !host.terminated) [host terminate];
     }
 
-    - (void) showLauncherMenu:(int)pid
+    - (void) handleLauncherClick:(int)pid menu:(BOOL)showMenu
     {
         NSRunningApplication *host = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         if (!item || host.terminated || ![host.bundleIdentifier hasPrefix:@"io.blackwine.shortcut."]) return;
+        if (!showMenu)
+        {
+            [self reopenHost:host];
+            return;
+        }
 
         /* This launcher treats both buttons as Show. Give its managed session
            a Quit command without replacing other programs' Windows menus. */
@@ -196,8 +229,9 @@
         NSString *name = host.localizedName;
         NSDictionary *strings = (NSDictionary *)localized_strings;
         NSMenuItem *show = [menu addItemWithTitle:strings[@(STRING_MENU_ITEM_BRING_ALL_TO_FRONT)] ?: name
-                                         action:@selector(restoreLauncher:) keyEquivalent:@""];
+                                         action:@selector(showLauncher:) keyEquivalent:@""];
         show.target = self;
+        show.representedObject = host;
         [menu addItem:[NSMenuItem separatorItem]];
         NSString *title = [NSString stringWithFormat:strings[@(STRING_MENU_ITEM_QUIT_APPNAME)] ?: @"Quit %@", name];
         NSMenuItem *quit = [menu addItemWithTitle:title action:@selector(quitLauncher:) keyEquivalent:@""];
@@ -321,10 +355,10 @@ WineStatusItem *macdrv_create_status_item(WineEventQueue *queue, int owner_pid)
     return statusItem;
 }
 
-void macdrv_show_status_item_menu(WineStatusItem *item, int host_pid)
+void macdrv_handle_launcher_click(WineStatusItem *item, int host_pid, bool menu)
 {
     OnMainThreadAsync(^{
-        [item showLauncherMenu:host_pid];
+        [item handleLauncherClick:host_pid menu:menu];
     });
 }
 

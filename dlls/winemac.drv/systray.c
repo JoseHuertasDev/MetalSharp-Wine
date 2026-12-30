@@ -376,11 +376,16 @@ void macdrv_status_item_mouse_button(const macdrv_event *event)
             else if (event->status_item_mouse_button.count % 2 == 0)
                 msg += WM_LBUTTONDBLCLK - WM_LBUTTONDOWN;
 
-            host_pid = send_message(icon->owner, WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS, msg, 0);
-            if (event->status_item_mouse_button.restore && host_pid <= 1) return;
-            if (host_pid > 1 && event->status_item_mouse_button.button == 1)
+            host_pid = send_message(icon->owner, WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS, 0, 0);
+            if (event->status_item_mouse_button.restore)
             {
-                if (msg == WM_RBUTTONUP) macdrv_show_status_item_menu(icon->status_item, host_pid);
+                /* Only the opt-in launcher may receive a Dock restore callback. */
+                if (host_pid <= 1) return;
+            }
+            else if (host_pid > 1 && event->status_item_mouse_button.button < 2)
+            {
+                if (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP)
+                    macdrv_handle_launcher_click(icon->status_item, host_pid, msg == WM_RBUTTONUP);
                 return;
             }
 

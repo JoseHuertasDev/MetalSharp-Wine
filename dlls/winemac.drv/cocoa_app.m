@@ -3410,14 +3410,6 @@ static void PerformRequest(void *info)
 }
 }
 
-void macdrv_raise_status_item_owner(void)
-{
-    OnMainThreadAsync(^{
-        [[WineApplicationController sharedController] raiseWineWindowForUser:YES];
-    });
-}
-
-
 /***********************************************************************
  *              OnMainThreadAsync
  *
