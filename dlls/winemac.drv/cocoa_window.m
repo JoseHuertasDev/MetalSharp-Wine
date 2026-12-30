@@ -2998,6 +2998,7 @@ static inline BOOL stage_manager_enabled(void)
 
         enteringFullScreen = FALSE;
         enteredFullScreenTime = [[NSProcessInfo processInfo] systemUptime];
+        __atomic_add_fetch(&self->d3dmetal_state_gen, 1, __ATOMIC_RELEASE);
         macdrv_cocoa_fullscreen_transition(self, YES, YES, NO);
         [self updateTransparentTitlebarAppearance];
         /* Native activation can reset clipping without changing Win32 geometry. */
@@ -3012,6 +3013,7 @@ static inline BOOL stage_manager_enabled(void)
         TRACE("win %p/%p\n", self.hwnd, self);
 
         exitingFullScreen = FALSE;
+        __atomic_add_fetch(&self->d3dmetal_state_gen, 1, __ATOMIC_RELEASE);
         [self setFrameAndWineFrame:nonFullscreenFrame];
         [self windowDidResize:nil];
         macdrv_cocoa_fullscreen_transition(self, NO, YES, NO);
@@ -4326,19 +4328,16 @@ void macdrv_set_view_d3dmetal_client_surface(WineContentView *view, void *client
 
 bool macdrv_consume_view_d3dmetal_present_needed(WineContentView *view, WineWindow *window)
 {
-    uint32_t gen;
+    uint32_t gen, prev_gen;
+    int needed;
 
     if (!view || !window)
         return false;
 
     gen = __atomic_load_n(&window->d3dmetal_state_gen, __ATOMIC_ACQUIRE);
-    if (!__atomic_load_n(&view->d3dmetal_present_needed, __ATOMIC_ACQUIRE) &&
-        __atomic_load_n(&view->d3dmetal_presented_gen, __ATOMIC_ACQUIRE) == gen)
-        return false;
-
-    __atomic_exchange_n(&view->d3dmetal_present_needed, 0, __ATOMIC_ACQ_REL);
-    __atomic_store_n(&view->d3dmetal_presented_gen, gen, __ATOMIC_RELEASE);
-    return true;
+    needed = __atomic_exchange_n(&view->d3dmetal_present_needed, 0, __ATOMIC_ACQ_REL);
+    prev_gen = __atomic_exchange_n(&view->d3dmetal_presented_gen, gen, __ATOMIC_ACQ_REL);
+    return needed || prev_gen != gen;
 }
 
 void macdrv_mark_view_d3dmetal_present_needed(WineContentView *view)
