@@ -623,7 +623,11 @@ void BTCpuProcessInit() {
     auto HostFeatures = FEX::Windows::CPUFeatures::FetchHostFeatures(IsWine, FEXCore::HostFeatures::HostTypeEnum::Wow64,
                                                                      FEX::Windows::UnixLib::GetPID(), ProbeWineAPFLGCPSR);
     SupportsAPFLG = HostFeatures.SupportsAPFLG;
-    FEX::Windows::TSOHandlerConfig::ConfigureProcessHardwareTSO(HostFeatures);
+    FEX_CONFIG_OPT(TSOEnabled, TSOENABLED);
+    if (TSOEnabled() && FEX::Windows::UnixLib::TryEnableHardwareTSO()) {
+      HostFeatures.SupportsHardwareTSO = true;
+      LogMan::Msg::IFmt("FEX: Hardware TSO enabled!");
+    }
     CTX = FEXCore::Context::Context::CreateNewContext(HostFeatures);
   }
 
@@ -686,7 +690,9 @@ void BTCpuThreadInit() {
   if (CPUFeatures) {
     CPUFeatures->EnableAPFLGForCurrentThread();
   }
-  FEX::Windows::TSOHandlerConfig::EnableHardwareTSOForCurrentThread(CTX.get());
+  if (CTX && CTX->IsHardwareTSOSupported() && !FEX::Windows::UnixLib::TryEnableHardwareTSO()) {
+    ERROR_AND_DIE_FMT("FEX: Failed to enable hardware TSO on guest thread");
+  }
 
   static constexpr size_t DefaultWow64CS {4};
   std::scoped_lock Lock(ThreadCreationMutex);

@@ -121,24 +121,12 @@ static bool SupportsFunction(FEXUnixLibFunctions Func) {
 }
 
 bool TryEnableHardwareTSO() {
-  if (!SupportsFunction(FEXUnixLibFunctions::SetHardwareTSOControl)) {
+  if (!Available()) {
     return false;
   }
 
   FEXUnixLib_SetHardwareTSOControlArgs Args {
     .Enable = true,
-  };
-
-  return Call(FEXUnixLibFunctions::SetHardwareTSOControl, &Args) == STATUS_SUCCESS;
-}
-
-bool DisableHardwareTSO() {
-  if (!SupportsFunction(FEXUnixLibFunctions::SetHardwareTSOControl)) {
-    return false;
-  }
-
-  FEXUnixLib_SetHardwareTSOControlArgs Args {
-    .Enable = false,
   };
 
   return Call(FEXUnixLibFunctions::SetHardwareTSOControl, &Args) == STATUS_SUCCESS;
