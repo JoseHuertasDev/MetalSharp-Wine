@@ -2884,9 +2884,9 @@ static void fkeys_apply(void)
         if (!hostApp) return;
 
         if (![self raiseWineWindowForUser:targets != nil] && targets.count == 1 &&
-            [@"1" isEqualToString:[NSProcessInfo processInfo].environment[@"BLACKWINE_LAUNCHER_TRAY"]])
+            is_host_dock_managed())
         {
-            /* The launcher closed its Win32 window to the tray. Ask its own
+            /* The app closed its Win32 window to the tray. Ask its own
                status item to restore it through the application's callback. */
             [[NSDistributedNotificationCenter defaultCenter]
                 postNotificationName:WineRestoreTrayWindowNotification
@@ -2940,15 +2940,26 @@ static void fkeys_apply(void)
             !([root styleMask] & NSWindowStyleMaskFullScreen) &&
             !(behavior & NSWindowCollectionBehaviorCanJoinAllSpaces))
         {
-            /* A topmost splash does not cause a Space switch. AppKit only
-               moves an already visible floating window if it is ordered out
-               first. Leave the game, its parent and other windows in place. */
-            BOOL moveSplash = root == front && root.floating && [root isVisible] &&
-                              ![root isMiniaturized] && ![root parentWindow] &&
-                              !([root styleMask] & NSWindowStyleMaskTitled);
-            if (moveSplash) [root orderOut:nil];
-            [root setCollectionBehavior:behavior | NSWindowCollectionBehaviorMoveToActiveSpace];
-            if (moveSplash) [root orderFrontRegardless];
+            /* Mission Control keeps managed floating panels in their old
+               Space until reordering has finished. Temporarily allow a
+               standalone splash to move, then restore its original policy. */
+            if (root == front && root.floating && [root isVisible] && ![root isMiniaturized] &&
+                ![root parentWindow] && !([root styleMask] & NSWindowStyleMaskTitled) &&
+                !(behavior & NSWindowCollectionBehaviorMoveToActiveSpace))
+            {
+                NSWindowCollectionBehavior temporary = (behavior & ~(NSWindowCollectionBehaviorManaged |
+                    NSWindowCollectionBehaviorStationary)) | NSWindowCollectionBehaviorTransient |
+                    NSWindowCollectionBehaviorMoveToActiveSpace;
+                NSWindowCollectionBehavior original = behavior;
+                [root orderOut:nil];
+                [root setCollectionBehavior:temporary];
+                [root orderFrontRegardless];
+                behavior = temporary;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    if ([root collectionBehavior] == temporary) [root setCollectionBehavior:original];
+                });
+            }
+            else [root setCollectionBehavior:behavior | NSWindowCollectionBehaviorMoveToActiveSpace];
         }
 
         if ([NSApp isHidden]) [NSApp unhide:nil];

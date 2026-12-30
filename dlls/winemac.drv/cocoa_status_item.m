@@ -20,7 +20,6 @@
 
 #import "config.h"
 #import "macdrv.h"
-#import "macdrv_res.h"
 
 #import <Cocoa/Cocoa.h>
 #import "cocoa_app.h"
@@ -67,7 +66,7 @@
             queue = inQueue;
             if (pid > 1)
                 [[NSDistributedNotificationCenter defaultCenter]
-                    addObserver:self selector:@selector(restoreLauncher:)
+                    addObserver:self selector:@selector(restoreTrayWindow:)
                     name:WineRestoreTrayWindowNotification object:@(pid).stringValue
                     suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
 
@@ -168,11 +167,11 @@
                    point:cgpoint_win_from_mac_screen(point) restore:NO];
     }
 
-    - (void) restoreLauncher:(id)sender
+    - (void) restoreTrayWindow:(id)sender
     {
         if (![NSThread isMainThread])
         {
-            dispatch_async(dispatch_get_main_queue(), ^{ [self restoreLauncher:sender]; });
+            dispatch_async(dispatch_get_main_queue(), ^{ [self restoreTrayWindow:sender]; });
             return;
         }
 
@@ -187,61 +186,23 @@
         [self postButton:0 down:NO count:1 point:point restore:YES];
     }
 
-    - (void) reopenHost:(NSRunningApplication*)host
+    - (void) reopenHost:(int)pid
     {
-        if (!item || !host || host.terminated || !host.bundleURL) return;
+        NSRunningApplication *host = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!item || host.terminated || !host.bundleURL ||
+            ![host.bundleIdentifier hasPrefix:@"io.blackwine.shortcut."]) return;
 
-        /* Reopen the existing Dock app through Launch Services. An accessory
-           process cannot take the foreground from another app across Spaces. */
+        /* The Windows application handles the click. Reopen its existing Dock
+           host for the cross-Space focus handoff without a second callback. */
+        lastRestoreTime = [NSProcessInfo processInfo].systemUptime;
         NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
         config.createsNewApplicationInstance = NO;
         config.allowsRunningApplicationSubstitution = NO;
         config.addsToRecentItems = NO;
         config.promptsUserIfNeeded = NO;
         [[NSWorkspace sharedWorkspace] openApplicationAtURL:host.bundleURL configuration:config
-            completionHandler:^(NSRunningApplication *app, NSError *error) {
-                if (error && !host.terminated) [self restoreLauncher:nil];
-            }];
+                                        completionHandler:nil];
     }
-
-    - (void) showLauncher:(NSMenuItem*)sender
-    {
-        [self reopenHost:sender.representedObject];
-    }
-
-    - (void) quitLauncher:(NSMenuItem*)sender
-    {
-        NSRunningApplication *host = sender.representedObject;
-        if (item && !host.terminated) [host terminate];
-    }
-
-    - (void) handleLauncherClick:(int)pid menu:(BOOL)showMenu
-    {
-        NSRunningApplication *host = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        if (!item || host.terminated || ![host.bundleIdentifier hasPrefix:@"io.blackwine.shortcut."]) return;
-        if (!showMenu)
-        {
-            [self reopenHost:host];
-            return;
-        }
-
-        /* This launcher treats both buttons as Show. Give its managed session
-           a Quit command without replacing other programs' Windows menus. */
-        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
-        NSString *name = host.localizedName;
-        NSDictionary *strings = (NSDictionary *)localized_strings;
-        NSMenuItem *show = [menu addItemWithTitle:strings[@(STRING_MENU_ITEM_BRING_ALL_TO_FRONT)] ?: name
-                                         action:@selector(showLauncher:) keyEquivalent:@""];
-        show.target = self;
-        show.representedObject = host;
-        [menu addItem:[NSMenuItem separatorItem]];
-        NSString *title = [NSString stringWithFormat:strings[@(STRING_MENU_ITEM_QUIT_APPNAME)] ?: @"Quit %@", name];
-        NSMenuItem *quit = [menu addItemWithTitle:title action:@selector(quitLauncher:) keyEquivalent:@""];
-        quit.target = self;
-        quit.representedObject = host;
-        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, 0) inView:self];
-    }
-
 
     /*
      * ---------- NSView methods ----------
@@ -364,10 +325,10 @@ void macdrv_activate_status_item(WineStatusItem *item)
     });
 }
 
-void macdrv_handle_launcher_click(WineStatusItem *item, int host_pid, bool menu)
+void macdrv_reopen_status_item_host(WineStatusItem *item, int host_pid)
 {
     OnMainThreadAsync(^{
-        [item handleLauncherClick:host_pid menu:menu];
+        [item reopenHost:host_pid];
     });
 }
 

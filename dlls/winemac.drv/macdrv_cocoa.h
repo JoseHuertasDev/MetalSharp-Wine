@@ -633,7 +633,7 @@ extern void macdrv_flush_opengl_context(WineOpenGLContext *context);
 /* systray / status item */
 extern WineStatusItem *macdrv_create_status_item(WineEventQueue *queue, int owner_pid);
 extern void macdrv_activate_status_item(WineStatusItem *item);
-extern void macdrv_handle_launcher_click(WineStatusItem *item, int host_pid, bool menu);
+extern void macdrv_reopen_status_item_host(WineStatusItem *item, int host_pid);
 extern void macdrv_destroy_status_item(WineStatusItem *item);
 extern void macdrv_set_status_item_image(WineStatusItem *item, CGImageRef cgimage);
 extern void macdrv_set_status_item_tooltip(WineStatusItem *item, CFStringRef cftip);

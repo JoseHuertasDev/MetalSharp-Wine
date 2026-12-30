@@ -1963,14 +1963,13 @@ LRESULT macdrv_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS:
     {
-        /* Explorer is shared. Only the owner knows which BlackWine host
-           launched it and whether the launcher requested native tray actions. */
-        const char *tray = getenv("BLACKWINE_LAUNCHER_TRAY");
+        /* Explorer can host icons for several applications in a shared prefix. */
+        const char *managed = getenv("BLACKWINE_HOST_DOCK");
         const char *host = getenv("BLACKWINE_HOST_PID");
 
         activate_on_following_focus();
         TRACE("WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS time %u\n", activate_on_focus_time);
-        return tray && !strcmp(tray, "1") && host ? atoi(host) : 0;
+        return managed && !strcmp(managed, "1") && host ? atoi(host) : 0;
     }
     case WM_MACDRV_INACTIVE_WINDOW_COMMAND:
         perform_inactive_window_command(hwnd, wp, lp);

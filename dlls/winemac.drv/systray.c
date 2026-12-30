@@ -43,6 +43,7 @@ struct tray_icon
     DWORD               state;              /* state flags */
     BOOL                suppress_status_item;
     WineStatusItem     *status_item;
+    int                 owner_pid;
     UINT                version;
 };
 
@@ -134,7 +135,8 @@ static BOOL modify_icon(struct tray_icon *icon, NOTIFYICONDATAW *nid)
                 {
                     struct macdrv_thread_data *thread_data = macdrv_init_thread_data();
 
-                    icon->status_item = macdrv_create_status_item(thread_data->queue, status_item_owner_pid(icon->owner));
+                    icon->owner_pid = status_item_owner_pid(icon->owner);
+                    icon->status_item = macdrv_create_status_item(thread_data->queue, icon->owner_pid);
                     if (icon->status_item)
                     {
                         TRACE("created status item %p\n", icon->status_item);
@@ -340,6 +342,16 @@ static BOOL notify_owner(struct tray_icon *icon, UINT msg, int x, int y)
     return TRUE;
 }
 
+/* A Dock request cannot determine which action a multi-icon app intended. */
+static BOOL sole_status_item(const struct tray_icon *icon)
+{
+    const struct tray_icon *other;
+    if (icon->owner_pid <= 1) return FALSE;
+    LIST_FOR_EACH_ENTRY(other, &icon_list, struct tray_icon, entry)
+        if (other != icon && other->status_item && other->owner_pid == icon->owner_pid) return FALSE;
+    return TRUE;
+}
+
 /***********************************************************************
  *              macdrv_status_item_mouse_button
  *
@@ -377,22 +389,14 @@ void macdrv_status_item_mouse_button(const macdrv_event *event)
                 msg += WM_LBUTTONDBLCLK - WM_LBUTTONDOWN;
 
             host_pid = send_message(icon->owner, WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS, 0, 0);
-            if (event->status_item_mouse_button.restore)
-            {
-                /* Only the opt-in launcher may receive a Dock restore callback. */
-                if (host_pid <= 1) return;
-            }
-            else if (host_pid > 1 && event->status_item_mouse_button.button < 2)
-            {
-                if (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP)
-                    macdrv_handle_launcher_click(icon->status_item, host_pid, msg == WM_RBUTTONUP);
-                return;
-            }
-            else if (event->status_item_mouse_button.down && !event->status_item_mouse_button.button)
-            {
-                /* The owner needs the usual Windows focus handoff. */
+            if (host_pid > 1 && !sole_status_item(icon)) host_pid = 0;
+            if (event->status_item_mouse_button.restore && host_pid <= 1) return;
+            if (host_pid <= 1 && msg == WM_LBUTTONDOWN)
                 macdrv_activate_status_item(icon->status_item);
-            }
+
+            /* Keep the application's callbacks and context menu intact. */
+            if (host_pid > 1 && msg == WM_LBUTTONUP && !event->status_item_mouse_button.restore)
+                macdrv_reopen_status_item_host(icon->status_item, host_pid);
 
             if (!notify_owner(icon, msg, event->status_item_mouse_button.x, event->status_item_mouse_button.y))
                 return;
