@@ -59,6 +59,9 @@
             // This is a retain cycle which is broken in -removeFromStatusBar.
             [item setView:self];
 
+            if ([NSApp activationPolicy] == NSApplicationActivationPolicyProhibited)
+                [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+
             queue = inQueue;
 
             trackingArea = [[NSTrackingArea alloc] initWithRect:[self bounds]
@@ -110,20 +113,37 @@
         }
     }
 
+    - (void) activateForStatusItemClick
+    {
+        if ([NSApp activationPolicy] == NSApplicationActivationPolicyProhibited)
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        if (![NSApp isActive])
+        {
+            if ([NSApp respondsToSelector:@selector(activate)])
+                [NSApp activate];
+            else
+                [NSApp activateIgnoringOtherApps:YES];
+        }
+    }
+
     - (void) postMouseButtonEvent:(NSEvent*)nsevent;
     {
         macdrv_event* event;
         NSUInteger typeMask = NSEventMaskFromType([nsevent type]);
         CGPoint point = CGEventGetLocation([nsevent CGEvent]);
+        BOOL down = (typeMask & (NSEventMaskLeftMouseDown |
+                                 NSEventMaskRightMouseDown |
+                                 NSEventMaskOtherMouseDown)) != 0;
+
+        if (down)
+            [self activateForStatusItemClick];
 
         point = cgpoint_win_from_mac_screen(point);
 
         event = macdrv_create_event(STATUS_ITEM_MOUSE_BUTTON, nil);
         event->status_item_mouse_button.item = self;
         event->status_item_mouse_button.button = [nsevent buttonNumber];
-        event->status_item_mouse_button.down = (typeMask & (NSEventMaskLeftMouseDown |
-                                                            NSEventMaskRightMouseDown |
-                                                            NSEventMaskOtherMouseDown)) != 0;
+        event->status_item_mouse_button.down = down;
         event->status_item_mouse_button.count = [nsevent clickCount];
         event->status_item_mouse_button.x = floor(point.x);
         event->status_item_mouse_button.y = floor(point.y);
@@ -135,6 +155,11 @@
     /*
      * ---------- NSView methods ----------
      */
+    - (BOOL) acceptsFirstMouse:(NSEvent*)event
+    {
+        return YES;
+    }
+
     - (void) drawRect:(NSRect)rect
     {
         [item drawStatusBarBackgroundInRect:[self bounds] withHighlight:NO];
