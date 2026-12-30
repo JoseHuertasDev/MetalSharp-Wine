@@ -124,6 +124,12 @@ struct msync_cache_entry
     struct msync_fast_state state;
 };
 
+/* Shared state is mapped in fixed 64K granules, independent of the host page size: the
+ * wineserver may run with 16K pages while clients (x86_64 programs under FEX) run with 4K
+ * pages. Must match MSYNC_MAP_GRANULE in server/msync.c. */
+#define MSYNC_MAP_GRANULE       0x10000
+#define MSYNC_DIRECT_PAGES      (((MSYNC_DIRECT_MAX_SLOT + 1) * sizeof(struct msync_shared_state) + MSYNC_MAP_GRANULE - 1) / MSYNC_MAP_GRANULE)
+
 static struct msync_cache_entry *msync_cache[MSYNC_CACHE_ENTRIES];
 static unsigned char *msync_handle_kinds[MSYNC_CACHE_ENTRIES];
 static unsigned char msync_handle_kinds_initial[MSYNC_CACHE_BLOCK_SIZE];
@@ -131,30 +137,35 @@ static unsigned char *msync_signal_unsafe_indexes;
 static unsigned int msync_signal_unsafe_indexes_count;
 static void **msync_pages;
 static unsigned int msync_pages_count;
-struct msync_stripe_lock
+static void *msync_direct_pages[MSYNC_DIRECT_PAGES];
+
+struct msync_aligned_lock
 {
 #ifdef __APPLE__
     os_unfair_lock lock;
 #else
     pthread_mutex_t lock;
 #endif
-} __attribute__((aligned(64)));
+} __attribute__((aligned(128)));
 
 /* Lock hierarchy (strict DAG, never acquire in reverse):
  *   msync_parked_lock -> msync_cache_stripes[stripe]
  *   msync_pages_lock (standalone leaf lock) */
-static struct msync_stripe_lock msync_cache_stripes[MSYNC_CACHE_STRIPES]
+static struct msync_aligned_lock msync_cache_stripes[MSYNC_CACHE_STRIPES]
 #ifndef __APPLE__
     = { [0 ... MSYNC_CACHE_STRIPES - 1] = { PTHREAD_MUTEX_INITIALIZER } }
 #endif
 ;
-#ifdef __APPLE__
-static os_unfair_lock msync_pages_lock = OS_UNFAIR_LOCK_INIT;
-static os_unfair_lock msync_parked_lock = OS_UNFAIR_LOCK_INIT;
-#else
-static pthread_mutex_t msync_pages_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t msync_parked_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct msync_aligned_lock msync_pages_lock
+#ifndef __APPLE__
+    = { PTHREAD_MUTEX_INITIALIZER }
 #endif
+;
+static struct msync_aligned_lock msync_parked_lock
+#ifndef __APPLE__
+    = { PTHREAD_MUTEX_INITIALIZER }
+#endif
+;
 static int do_msync_env_cached = -1;
 static int msync_shared_fd = -1;
 static __thread unsigned int msync_wait_slot_idx;
@@ -300,7 +311,7 @@ static inline unsigned int msync_handle_stripe( HANDLE handle )
 
 static void lock_msync_stripe_in_scope( HANDLE handle )
 {
-    struct msync_stripe_lock *stripe = &msync_cache_stripes[msync_handle_stripe( handle )];
+    struct msync_aligned_lock *stripe = &msync_cache_stripes[msync_handle_stripe( handle )];
 #ifdef __APPLE__
     os_unfair_lock_lock( &stripe->lock );
 #else
@@ -310,7 +321,7 @@ static void lock_msync_stripe_in_scope( HANDLE handle )
 
 static void unlock_msync_stripe_in_scope( HANDLE handle )
 {
-    struct msync_stripe_lock *stripe = &msync_cache_stripes[msync_handle_stripe( handle )];
+    struct msync_aligned_lock *stripe = &msync_cache_stripes[msync_handle_stripe( handle )];
 #ifdef __APPLE__
     os_unfair_lock_unlock( &stripe->lock );
 #else
@@ -333,18 +344,18 @@ static void unlock_msync_stripe( HANDLE handle )
 static void lock_msync_pages_in_scope(void)
 {
 #ifdef __APPLE__
-    os_unfair_lock_lock( &msync_pages_lock );
+    os_unfair_lock_lock( &msync_pages_lock.lock );
 #else
-    pthread_mutex_lock( &msync_pages_mutex );
+    pthread_mutex_lock( &msync_pages_lock.lock );
 #endif
 }
 
 static void unlock_msync_pages_in_scope(void)
 {
 #ifdef __APPLE__
-    os_unfair_lock_unlock( &msync_pages_lock );
+    os_unfair_lock_unlock( &msync_pages_lock.lock );
 #else
-    pthread_mutex_unlock( &msync_pages_mutex );
+    pthread_mutex_unlock( &msync_pages_lock.lock );
 #endif
 }
 
@@ -364,18 +375,18 @@ static void lock_msync_parked(void)
 {
     msync_enter_lock_scope();
 #ifdef __APPLE__
-    os_unfair_lock_lock( &msync_parked_lock );
+    os_unfair_lock_lock( &msync_parked_lock.lock );
 #else
-    pthread_mutex_lock( &msync_parked_mutex );
+    pthread_mutex_lock( &msync_parked_lock.lock );
 #endif
 }
 
 static void unlock_msync_parked(void)
 {
 #ifdef __APPLE__
-    os_unfair_lock_unlock( &msync_parked_lock );
+    os_unfair_lock_unlock( &msync_parked_lock.lock );
 #else
-    pthread_mutex_unlock( &msync_parked_mutex );
+    pthread_mutex_unlock( &msync_parked_lock.lock );
 #endif
     msync_leave_lock_scope();
 }
@@ -393,11 +404,6 @@ int do_msync(void)
 
     return do_msync_env_cached;
 }
-
-/* Shared state is mapped in fixed 64K granules, independent of the host page size: the
- * wineserver may run with 16K pages while clients (x86_64 programs under FEX) run with 4K
- * pages. Must match MSYNC_MAP_GRANULE in server/msync.c. */
-#define MSYNC_MAP_GRANULE 0x10000
 
 static long get_page_size(void)
 {
@@ -582,6 +588,8 @@ static struct msync_shared_state *map_msync_state( unsigned int shm_idx, int fd 
             return NULL;
         }
         msync_pages[page] = ptr;
+        if (page < ARRAY_SIZE(msync_direct_pages))
+            __atomic_store_n( &msync_direct_pages[page], ptr, __ATOMIC_RELEASE );
     }
 
     return (struct msync_shared_state *)((char *)msync_pages[page] + offset);
@@ -1335,6 +1343,23 @@ static int msync_set_event_state( struct msync_shared_state *state, unsigned int
     return previous;
 }
 
+/* Lock-free fast lookup for mapped direct event owner pages. Mapped pages live
+ * for the client lifetime, and msync_direct_pages is fixed-size (never reallocated). */
+static struct msync_shared_state *map_direct_event_owner_fast( unsigned int idx )
+{
+    unsigned int page, offset;
+    long size = get_page_size();
+    void *page_ptr;
+
+    if (!idx || idx > MSYNC_DIRECT_MAX_SLOT || size <= 0) return NULL;
+    page = (idx * sizeof(struct msync_shared_state)) / size;
+    offset = (idx * sizeof(struct msync_shared_state)) % size;
+    if (page < ARRAY_SIZE(msync_direct_pages) &&
+        (page_ptr = __atomic_load_n( &msync_direct_pages[page], __ATOMIC_ACQUIRE )))
+        return (struct msync_shared_state *)((char *)page_ptr + offset);
+    return NULL;
+}
+
 /* Called under msync_pages_lock. A cached page was already bounds-checked by
  * map_msync_state() and remains mapped for the client lifetime. Slot identity
  * and generation are still checked under the Event lock before publication. */
@@ -1384,7 +1409,7 @@ static NTSTATUS msync_set_event_in_scope( HANDLE handle, LONG *prev_state )
     if (direct_protocol) owner = __atomic_load_n( &state->refcount, __ATOMIC_SEQ_CST ) >> 1;
     unlock_msync_stripe_in_scope( handle );
 
-    if (owner)
+    if (owner && !(direct_slot = map_direct_event_owner_fast( owner )))
     {
         lock_msync_pages_in_scope();
         direct_slot = map_direct_event_owner( owner );
