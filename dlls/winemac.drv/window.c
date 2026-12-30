@@ -1258,17 +1258,55 @@ static void macdrv_client_surface_detach(struct client_surface *client)
     }
 }
 
+static void mark_d3dmetal_surfaces_dirty(struct macdrv_win_data *data)
+{
+    if (data->cocoa_window)
+        macdrv_bump_window_d3dmetal_state_gen(data->cocoa_window);
+    if (data->d3dmetal_client_surfaces)
+    {
+        CFIndex i, count = CFArrayGetCount(data->d3dmetal_client_surfaces);
+        for (i = 0; i < count; i++)
+        {
+            struct macdrv_client_surface *surface =
+                (struct macdrv_client_surface *)CFArrayGetValueAtIndex(data->d3dmetal_client_surfaces, i);
+            if (surface && surface->cocoa_view)
+                macdrv_mark_view_d3dmetal_present_needed(surface->cocoa_view);
+        }
+    }
+}
+
 static void macdrv_client_surface_update(struct client_surface *client)
 {
     struct macdrv_client_surface *surface = impl_from_client_surface(client);
     HWND hwnd = client->hwnd, toplevel = client->toplevel;
     struct macdrv_win_data *data;
+    WineContentView *parent;
+    WineWindow *window;
+    bool current_retina;
 
     TRACE("%s\n", debugstr_client_surface(client));
 
     if (!(data = get_win_data(toplevel))) return;
-    macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
-    macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
+    parent = (toplevel == hwnd) ? NULL : data->client_view;
+    window = data->cocoa_window;
+    current_retina = retina_on;
+
+    if (!surface->view_attached || surface->view_retina_on != current_retina ||
+        !EqualRect(&surface->view_rect, &client->monitor_rect))
+    {
+        macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
+        surface->view_rect = client->monitor_rect;
+        surface->view_retina_on = current_retina;
+    }
+
+    if (!surface->view_attached || surface->view_parent != parent || surface->view_window != window)
+    {
+        macdrv_set_view_superview(surface->cocoa_view, parent, window, NULL, NULL);
+        surface->view_parent = parent;
+        surface->view_window = window;
+        surface->view_attached = (parent != NULL || window != NULL);
+    }
+
     release_win_data(data);
 }
 
@@ -1747,6 +1785,7 @@ void macdrv_SetParent(HWND hwnd, HWND parent, HWND old_parent)
         data->gdi_child_painted = 0;
         create_cocoa_window(data);
     }
+    mark_d3dmetal_surfaces_dirty(data);
     release_win_data(data);
 
     old_root = (old_parent && old_parent != NtUserGetDesktopWindow()) ? NtUserGetAncestor(old_parent, GA_ROOT) : NULL;
@@ -2120,6 +2159,7 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
     {
         if (!(new_style & WS_VISIBLE))
             data->gdi_child_painted = 0;
+        mark_d3dmetal_surfaces_dirty(data);
         release_win_data(data);
         {
             HWND root = NtUserGetAncestor(hwnd, GA_ROOT);
@@ -2181,6 +2221,7 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
     {
         BOOL refresh_overlay = data->has_gdi_child_overlay &&
             !EqualRect(&data->rects.visible, &old_rects.visible);
+        mark_d3dmetal_surfaces_dirty(data);
         release_win_data(data);
         if (refresh_overlay)
             macdrv_update_gdi_child_overlay(hwnd, NULL);

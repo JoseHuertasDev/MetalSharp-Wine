@@ -274,6 +274,11 @@ struct macdrv_client_surface
     struct client_surface   client;
     WineContentView        *cocoa_view;
     WineMetalSwapChain_id   metal_swapchain;
+    RECT                    view_rect;
+    WineContentView        *view_parent;
+    WineWindow             *view_window;
+    bool                    view_attached;
+    bool                    view_retina_on;
 };
 
 extern struct macdrv_client_surface *impl_from_client_surface(struct client_surface *client);

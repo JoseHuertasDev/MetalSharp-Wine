@@ -286,6 +286,8 @@ static inline BOOL stage_manager_enabled(void)
     BOOL _hasChildOverlay;
 @public
     void *d3dmetal_client_surface;
+    int d3dmetal_present_needed;
+    uint32_t d3dmetal_presented_gen;
 }
 
 @property (readonly, nonatomic) BOOL everHadGLContext;
@@ -400,6 +402,8 @@ static inline BOOL stage_manager_enabled(void)
         self = [super initWithFrame:frame];
         if (self)
         {
+            d3dmetal_present_needed = 1;
+            d3dmetal_presented_gen = 0;
             [self setLayerContentsPlacement:NSViewLayerContentsPlacementTopLeft];
             [self setWantsLayer:YES];
             [self setLayerRetinaProperties:retina_on];
@@ -762,6 +766,8 @@ static inline BOOL stage_manager_enabled(void)
         if (_hasChildOverlay)
             [self updateChildOverlayLayer];
 
+        __atomic_store_n(&self->d3dmetal_present_needed, 1, __ATOMIC_RELEASE);
+
         [super setRetinaMode:mode];
     }
 
@@ -1055,6 +1061,7 @@ static inline BOOL stage_manager_enabled(void)
         window->savedContentMaxSize = NSMakeSize(FLT_MAX, FLT_MAX);
         window->resizable = wf->resizable;
         window->transparentTitlebar = wf->transparent_titlebar;
+        window->d3dmetal_state_gen = 1;
         [window updateTransparentTitlebarAppearance];
 
         [window registerForDraggedTypes:@[@"public.data" /* UTTypeData */, @"public.content" /* UTTypeContent */]];
@@ -2720,6 +2727,7 @@ static inline BOOL stage_manager_enabled(void)
         [transform scaleBy:scale];
 
         [[self contentView] layer].mask.contentsScale = mode ? 2.0 : 1.0;
+        __atomic_add_fetch(&self->d3dmetal_state_gen, 1, __ATOMIC_RELEASE);
 
         for (WineBaseView* subview in [self.contentView subviews])
         {
@@ -3915,6 +3923,9 @@ void macdrv_set_view_hidden(WineContentView *view, bool hidden)
 {
 @autoreleasepool
 {
+    if (hidden && [view isKindOfClass:[WineContentView class]])
+        __atomic_store_n(&view->d3dmetal_present_needed, 1, __ATOMIC_RELEASE);
+
     OnMainThreadAsync(^{
         [view setHidden:hidden];
         [(WineWindow*)view.window updateForGLSubviews];
@@ -4307,7 +4318,39 @@ void *macdrv_get_view_d3dmetal_client_surface(WineContentView *view)
 void macdrv_set_view_d3dmetal_client_surface(WineContentView *view, void *client_surface)
 {
     if ([view isKindOfClass:[WineContentView class]])
+    {
         view->d3dmetal_client_surface = client_surface;
+        __atomic_store_n(&view->d3dmetal_present_needed, 1, __ATOMIC_RELEASE);
+    }
+}
+
+bool macdrv_consume_view_d3dmetal_present_needed(WineContentView *view, WineWindow *window)
+{
+    uint32_t gen;
+
+    if (!view || !window)
+        return false;
+
+    gen = __atomic_load_n(&window->d3dmetal_state_gen, __ATOMIC_ACQUIRE);
+    if (!__atomic_load_n(&view->d3dmetal_present_needed, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&view->d3dmetal_presented_gen, __ATOMIC_ACQUIRE) == gen)
+        return false;
+
+    __atomic_exchange_n(&view->d3dmetal_present_needed, 0, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&view->d3dmetal_presented_gen, gen, __ATOMIC_RELEASE);
+    return true;
+}
+
+void macdrv_mark_view_d3dmetal_present_needed(WineContentView *view)
+{
+    if ([view isKindOfClass:[WineContentView class]])
+        __atomic_store_n(&view->d3dmetal_present_needed, 1, __ATOMIC_RELEASE);
+}
+
+void macdrv_bump_window_d3dmetal_state_gen(WineWindow *window)
+{
+    if ([window isKindOfClass:[WineWindow class]])
+        __atomic_add_fetch(&window->d3dmetal_state_gen, 1, __ATOMIC_RELEASE);
 }
 
 /***********************************************************************
