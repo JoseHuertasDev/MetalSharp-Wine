@@ -8,6 +8,7 @@
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/Utils/GuestCodeRead.h>
 #include "InvalidationTracker.h"
 #include <array>
 #include <windef.h>
@@ -50,13 +51,29 @@ static bool ProtIsWritable(ULONG Prot) {
   return (Prot & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 
-// Themida keeps data that its protected code writes, and passes to system calls, on the same writable pages as that
-// code. System calls fail rather than fault when they write to a trapped page, so code on these pages is validated
-// inline instead.
+static bool EqualsIgnoreCaseASCII(std::string_view A, std::string_view B) {
+  if (A.size() != B.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < A.size(); ++i) {
+    const auto CA = static_cast<unsigned char>(A[i]);
+    const auto CB = static_cast<unsigned char>(B[i]);
+    const auto LA = (CA >= 'A' && CA <= 'Z') ? static_cast<unsigned char>(CA + ('a' - 'A')) : CA;
+    const auto LB = (CB >= 'A' && CB <= 'Z') ? static_cast<unsigned char>(CB + ('a' - 'A')) : CB;
+    if (LA != LB) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Themida and WinLicense keep data that their protected code writes, and pass to system calls, on the same writable
+// pages as that code. System calls fail rather than fault when they write to a trapped page, so code on these pages is
+// validated inline instead.
 static bool IsInlineSMCCheckSection(const IMAGE_SECTION_HEADER& Section) {
   const std::string_view Name(reinterpret_cast<const char*>(Section.Name),
                               strnlen(reinterpret_cast<const char*>(Section.Name), IMAGE_SIZEOF_SHORT_NAME));
-  return Name == ".themida";
+  return EqualsIgnoreCaseASCII(Name, ".themida") || EqualsIgnoreCaseASCII(Name, ".winlice") || EqualsIgnoreCaseASCII(Name, ".oreans");
 }
 
 bool InvalidationTracker::InsertIfExecutableLocked(FEXCore::IntervalList<uint64_t>::Interval ProtInterval, ULONG Prot) {
@@ -99,6 +116,8 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
     } else if (XIntervals.Intersect(ProtInterval)) {
       XIntervals.Remove(ProtInterval);
       RWXIntervals.Remove(ProtInterval);
+      InlineSMCIntervals.Remove(ProtInterval);
+      ClearRWXPageFaultCountsLocked(AlignedBase, AlignedBase + AlignedSize);
       if (DEPDisabled) {
         DEPPromotedIntervals.Remove(ProtInterval);
       }
@@ -161,30 +180,10 @@ void InvalidationTracker::HandleProcessExecuteFlagsChange(ULONG Flags) {
   InvalidateIntervalInternalLocked(0, std::numeric_limits<uint64_t>::max());
 }
 
-static bool EqualsIgnoreCaseASCII(std::string_view A, std::string_view B) {
-  if (A.size() != B.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < A.size(); ++i) {
-    const auto CA = static_cast<unsigned char>(A[i]);
-    const auto CB = static_cast<unsigned char>(B[i]);
-    const auto LA = (CA >= 'A' && CA <= 'Z') ? static_cast<unsigned char>(CA + ('a' - 'A')) : CA;
-    const auto LB = (CB >= 'A' && CB <= 'Z') ? static_cast<unsigned char>(CB + ('a' - 'A')) : CB;
-    if (LA != LB) {
-      return false;
-    }
-  }
-  return true;
-}
-
 static bool IsMonoRuntimeImage(std::string_view Name) {
-  static constexpr std::array<std::string_view, 6> MonoImages {
+  static constexpr std::array<std::string_view, 2> MonoImages {
     "mono-2.0-bdwgc.dll",
     "mono.dll",
-    "libmono-2.0-x86_64.dll",
-    "libmono-2.0-x86.dll",
-    "libmono-2.0.dll",
-    "mono-2.0.dll",
   };
   for (const auto Candidate : MonoImages) {
     if (EqualsIgnoreCaseASCII(Name, Candidate)) {
@@ -201,22 +200,27 @@ void InvalidationTracker::HandleImageMap(std::string_view Name, uint64_t Address
   uint64_t LastExecutableSectionEnd = 0;
 
   for (auto* Section = SectionsBegin; Section != SectionsEnd; Section++) {
-    if (Section->Characteristics & IMAGE_SCN_MEM_EXECUTE) {
+    uint64_t SectionBase = Address + Section->VirtualAddress;
+    uint64_t SectionEnd = SectionBase + Section->Misc.VirtualSize;
+    const bool InlineSMC = SectionEnd > SectionBase && IsInlineSMCCheckSection(*Section);
+    if ((Section->Characteristics & IMAGE_SCN_MEM_EXECUTE) || InlineSMC) {
       std::unique_lock Lock(IntervalsLock);
 
-      uint64_t SectionBase = Address + Section->VirtualAddress;
-      uint64_t SectionEnd = SectionBase + Section->Misc.VirtualSize;
-      XIntervals.Insert({SectionBase, SectionEnd});
-      LastExecutableSectionEnd = std::max(LastExecutableSectionEnd, SectionEnd);
-      if (Section->Characteristics & IMAGE_SCN_MEM_WRITE) {
-        LogMan::Msg::DFmt("Add image SMC interval: {:X} - {:X}", SectionBase, SectionBase + Section->Misc.VirtualSize);
-        RWXIntervals.Insert({SectionBase, SectionBase + Section->Misc.VirtualSize});
-        if (IsInlineSMCCheckSection(*Section)) {
-          const auto InlineBase = SectionBase & FEXCore::Utils::FEX_PAGE_MASK;
-          const auto InlineEnd = FEXCore::AlignUp(SectionEnd, FEXCore::Utils::FEX_PAGE_SIZE);
-          LogMan::Msg::DFmt("Add inline SMC check interval: {:X} - {:X}", InlineBase, InlineEnd);
-          InlineSMCIntervals.Insert({InlineBase, InlineEnd});
+      if (Section->Characteristics & IMAGE_SCN_MEM_EXECUTE) {
+        XIntervals.Insert({SectionBase, SectionEnd});
+        LastExecutableSectionEnd = std::max(LastExecutableSectionEnd, SectionEnd);
+        if (Section->Characteristics & IMAGE_SCN_MEM_WRITE) {
+          LogMan::Msg::DFmt("Add image SMC interval: {:X} - {:X}", SectionBase, SectionEnd);
+          RWXIntervals.Insert({SectionBase, SectionEnd});
         }
+      }
+      if (InlineSMC) {
+        // Track the section even if IMAGE_SCN_MEM_WRITE isn't set statically in the PE header:
+        // WinLicense maps `.winlice` RX and upgrades it to RWX via VirtualProtect at runtime.
+        const auto InlineBase = SectionBase & FEXCore::Utils::FEX_PAGE_MASK;
+        const auto InlineEnd = FEXCore::AlignUp(SectionEnd, FEXCore::Utils::FEX_PAGE_SIZE);
+        LogMan::Msg::DFmt("Add inline SMC check interval: {:X} - {:X}", InlineBase, InlineEnd);
+        InlineSMCIntervals.Insert({InlineBase, InlineEnd});
       }
     }
   }
@@ -227,10 +231,12 @@ void InvalidationTracker::HandleImageMap(std::string_view Name, uint64_t Address
     FEX_CONFIG_OPT(Multiblock, MULTIBLOCK);
     if (Multiblock && MaxInst() >= 500) {
       // Require these settings to ensure we can safely hook all SMC sites in a single block
-      CTX.MarkMonoDetected();
-      MonoBackpatcherDetectionPending = true;
+      std::scoped_lock CodeLock(CTX.GetCodeInvalidationMutex());
+      std::unique_lock Lock(IntervalsLock);
       MonoBase = Address;
       MonoEnd = LastExecutableSectionEnd;
+      MonoBackpatcherDetectionPending = true;
+      CTX.MarkMonoDetected();
     } else {
       LogMan::Msg::IFmt("Not applying mono hacks, Multiblock with MaxInst >= 500 required");
     }
@@ -261,6 +267,7 @@ InvalidationTracker::InvalidateContainingSectionResult InvalidationTracker::Inva
     RWXIntervals.Remove({SectionBase, SectionBase + SectionSize});
     InlineSMCIntervals.Remove({SectionBase, SectionBase + SectionSize});
     DEPPromotedIntervals.Remove({SectionBase, SectionBase + SectionSize});
+    ClearRWXPageFaultCountsLocked(SectionBase, SectionBase + SectionSize);
     UnmappingSections[GetCurrentThreadId()] = {SectionBase, SectionBase + SectionSize};
   }
   InvalidateIntervalInternalLocked(SectionBase, SectionSize);
@@ -314,6 +321,7 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
     // for writes without its execute permission (Mono's JIT reuses freed pages this way).
     DEPPromotedIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
     InlineSMCIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
+    ClearRWXPageFaultCountsLocked(AlignedBase, AlignedBase + AlignedSize);
   }
   InvalidateIntervalInternalLocked(AlignedBase, AlignedSize);
 }
@@ -358,6 +366,7 @@ void InvalidationTracker::BeginFree(uint64_t Address, uint64_t Size) {
       Take(RWXIntervals, Freeing.RWX);
       Take(InlineSMCIntervals, Freeing.InlineSMC);
       Take(DEPPromotedIntervals, Freeing.DEPPromoted);
+      ClearRWXPageFaultCountsLocked(Base, End);
     }
     InvalidateIntervalInternalLocked(Base, End - Base);
   }
@@ -407,11 +416,30 @@ void InvalidationTracker::ReprotectRWXIntervals(uint64_t Address, uint64_t Size)
   ProtectRWXIntervalsInternal(Address, Size, false);
 }
 
+void InvalidationTracker::ClearRWXPageFaultCountsLocked(uint64_t Begin, uint64_t End) {
+  for (auto It = RWXPageFaultCounts.begin(); It != RWXPageFaultCounts.end();) {
+    if (It->first >= Begin && It->first < End) {
+      It = RWXPageFaultCounts.erase(It);
+    } else {
+      ++It;
+    }
+  }
+}
+
 bool InvalidationTracker::HandleRWXAccessViolation(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPc, uint64_t FaultAddress) {
+  const uint64_t PageBase = FaultAddress & FEXCore::Utils::FEX_PAGE_MASK;
   const auto [NeedsInvalidate, UntrapProt] = [&](uint64_t Address) -> std::pair<bool, ULONG> {
-    std::shared_lock Lock(IntervalsLock);
+    std::unique_lock Lock(IntervalsLock);
     if (!RWXIntervals.Query(Address).Enclosed) {
       return {false, 0};
+    }
+    if (!SMCDetectionDisabled && !InlineSMCIntervals.Query(PageBase).Enclosed) {
+      const uint32_t Count = ++RWXPageFaultCounts[PageBase];
+      if (Count >= kInlineSMCPromotionThreshold) {
+        InlineSMCIntervals.Insert({PageBase, PageBase + FEXCore::Utils::FEX_PAGE_SIZE});
+        RWXPageFaultCounts.erase(PageBase);
+        LogMan::Msg::IFmt("Promoting thrashing RWX page {:X} to inline SMC checks", PageBase);
+      }
     }
     return {true, GetUntrapProt(Address)};
   }(FaultAddress);
@@ -421,7 +449,7 @@ bool InvalidationTracker::HandleRWXAccessViolation(FEXCore::Core::InternalThread
     {
       std::scoped_lock Lock(CTX.GetCodeInvalidationMutex());
 
-      InvalidateIntervalInternalLocked(FaultAddress & FEXCore::Utils::FEX_PAGE_MASK, FEXCore::Utils::FEX_PAGE_SIZE);
+      InvalidateIntervalInternalLocked(PageBase, FEXCore::Utils::FEX_PAGE_SIZE);
 
       // Invalidate, then unprotect the faulting page with the compilation lock held to ensure that any racing invalidations are not dropped.
       ULONG TmpProt;
@@ -558,12 +586,12 @@ FEXCore::HLE::ExecutableRangeInfo InvalidationTracker::ClipToInlineSMCIntervals(
   if (InlineResult.Enclosed && Range.Writable) {
     const auto ClippedBase = std::max(Range.Base, InlineResult.Interval.Offset);
     const auto ClippedEnd = std::min(End, InlineResult.Interval.End);
-    return {ClippedBase, ClippedEnd - ClippedBase, true, true};
+    return {ClippedBase, ClippedEnd - ClippedBase, true, Range.Validate, true};
   }
 
   // A non-writable range may begin below writable pages that precede Address, so start at Address.
   const auto ClippedEnd = (!InlineResult.Enclosed && InlineResult.Size) ? std::min(End, Address + InlineResult.Size) : End;
-  return {Address, ClippedEnd - Address, Range.Writable};
+  return {Address, ClippedEnd - Address, Range.Writable, Range.Validate, false};
 }
 
 void InvalidationTracker::HandleDataSectionMap(HANDLE Section, uint64_t Address, uint64_t Size, uint64_t Offset) {
@@ -635,7 +663,16 @@ void InvalidationTracker::HandleDataSectionUnmap(uint64_t Address) {
 }
 
 void InvalidationTracker::DetectMonoBackpatcherBlock(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPc) {
-  if (!MonoBackpatcherDetectionPending) {
+  bool Pending = false;
+  uint64_t Base = 0;
+  uint64_t End = 0;
+  {
+    std::shared_lock Lock(IntervalsLock);
+    Pending = MonoBackpatcherDetectionPending;
+    Base = MonoBase;
+    End = MonoEnd;
+  }
+  if (!Pending) {
     return;
   }
 
@@ -644,13 +681,23 @@ void InvalidationTracker::DetectMonoBackpatcherBlock(FEXCore::Core::InternalThre
   }
 
   uint64_t RIP = CTX.RestoreRIPFromHostPC(Thread, HostPc);
-  if (!RIP || RIP < MonoBase || RIP >= MonoEnd) {
+  if (!RIP || RIP < Base || RIP >= End) {
     return;
   }
 
   static constexpr uint8_t XChgOp = 0x87;
-  if (*reinterpret_cast<uint8_t*>(RIP) != XChgOp && *reinterpret_cast<uint8_t*>(RIP + 1) != XChgOp) {
+  uint8_t Bytes[2] {};
+  if (!FEXCore::GuestCodeRead::Read(Bytes, reinterpret_cast<const void*>(RIP), sizeof(Bytes)) ||
+      (Bytes[0] != XChgOp && Bytes[1] != XChgOp)) {
     return;
+  }
+
+  {
+    std::unique_lock Lock(IntervalsLock);
+    if (!MonoBackpatcherDetectionPending) {
+      return;
+    }
+    MonoBackpatcherDetectionPending = false;
   }
 
   uint64_t BlockEntry = CTX.GetGuestBlockEntry(Thread, HostPc);

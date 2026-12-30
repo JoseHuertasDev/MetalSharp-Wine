@@ -7,6 +7,7 @@
 #include <optional>
 
 namespace FEXCore::Core {
+struct CpuStateFrame;
 struct InternalThreadState;
 }
 
@@ -34,4 +35,11 @@ enum class UnalignedHandlerType {
 [[nodiscard]]
 FEX_DEFAULT_VISIBILITY std::optional<int32_t> HandleUnalignedAccess(
   FEXCore::Core::InternalThreadState* Thread, UnalignedHandlerType HandleType, uintptr_t ProgramCounter, uint64_t* GPRs, bool IsJIT = true);
+
+/**
+ * @brief User-space fast-path helper for unaligned ARM64 LSE atomic instructions (CASAL/CASPAL/LD*AL/SWPAL).
+ * Invoked from the JIT dispatcher trampoline without raising a kernel alignment fault.
+ */
+FEX_DEFAULT_VISIBILITY bool HandleUnalignedAtomicInstruction(
+  FEXCore::Core::CpuStateFrame* Frame, uint64_t* GPRs, uint32_t Instr);
 } // namespace FEXCore::ArchHelpers::Arm64

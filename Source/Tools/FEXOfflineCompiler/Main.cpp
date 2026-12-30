@@ -347,6 +347,12 @@ static std::optional<uint64_t> TryMapImage(FEX::Windows::InvalidationTracker& In
       return std::nullopt;
     }
 
+    if (FEX::Windows::IsPackedPEImage(Nt)) {
+      LogMan::Msg::IFmt("Skipping packed/self-unpacking image for AOT cache: {}", Info.Filename);
+      UnmapViewOfFile(Mapping);
+      return std::nullopt;
+    }
+
     const auto DiskId = FEX::Windows::ComputeCodeMapId(FEX::Windows::BaseName(Info.Filename), Nt->FileHeader.TimeDateStamp,
                                                        Nt->OptionalHeader.SizeOfImage);
     if (DiskId != ID) {

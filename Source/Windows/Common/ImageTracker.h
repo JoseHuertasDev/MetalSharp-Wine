@@ -33,6 +33,7 @@ using ArchImageLoadConfigDirectory = _IMAGE_LOAD_CONFIG_DIRECTORY32;
 
 FEXCore::CodeMapFileId ComputeCodeMapId(std::string_view FileName, uint32_t TimeDateStamp, uint32_t SizeOfImage);
 bool IsCHPEOrARM64Image(HMODULE Module, ArchImageNtHeaders* Nt);
+bool IsPackedPEImage(const ArchImageNtHeaders* Nt);
 
 /**
  * @brief Tracks mapped PE code images and handles their volatile metadata
@@ -70,7 +71,7 @@ private:
 
   std::shared_mutex ImagesLock;
   std::map<uint64_t, MappedImageInfo> MappedImages;
-  std::map<fextl::string, AOTImageInfo> AOTImages;
+  std::map<uint64_t, AOTImageInfo> AOTImages;
 
   std::string ActiveCodeMapPath;
   bool IsGeneratingCache;

@@ -10,6 +10,45 @@ $end_info$
 #include "Interface/Core/JIT/JITClass.h"
 
 namespace FEXCore::CPU {
+namespace {
+template<typename EmitFn>
+void EmitLSEAtomicGuarded(Arm64JITCore* JIT, ARMEmitter::Register MemSrc, uint32_t AlignBytes, EmitFn&& EmitLSE) {
+  if (AlignBytes <= 1) {
+    EmitLSE();
+    return;
+  }
+  LOGMAN_THROW_A_FMT(MemSrc != TMP1, "MemSrc must not alias TMP1");
+  ARMEmitter::ForwardLabel Aligned;
+  ARMEmitter::ForwardLabel Done;
+  if (AlignBytes == 2) {
+    (void)JIT->tbz(MemSrc, 0, &Aligned);
+  } else {
+    const uint32_t Bits = AlignBytes == 4 ? 2 : (AlignBytes == 8 ? 3 : 4);
+    JIT->ubfx(ARMEmitter::Size::i64Bit, TMP1, MemSrc, 0, Bits);
+    (void)JIT->cbz(ARMEmitter::Size::i64Bit, TMP1, &Aligned);
+  }
+  // Probe both endpoints in JIT code so unmapped addresses fault with exact guest RIP.
+  JIT->ldrb(TMP1.W(), MemSrc, 0);
+  JIT->ldrb(TMP1.W(), MemSrc, AlignBytes - 1);
+  JIT->ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.UnalignedAtomicTrampoline));
+  JIT->blr(TMP1);
+  (void)JIT->b(&Done);
+  (void)JIT->Bind(&Aligned);
+  EmitLSE();
+  (void)JIT->Bind(&Done);
+}
+
+constexpr uint32_t SubRegSizeBytes(ARMEmitter::SubRegSize Size) {
+  switch (Size) {
+  case ARMEmitter::SubRegSize::i8Bit: return 1;
+  case ARMEmitter::SubRegSize::i16Bit: return 2;
+  case ARMEmitter::SubRegSize::i32Bit: return 4;
+  case ARMEmitter::SubRegSize::i64Bit: return 8;
+  default: return 1;
+  }
+}
+} // namespace
+
 DEF_OP(CASPair) {
   auto Op = IROp->C<IR::IROp_CASPair>();
   LOGMAN_THROW_A_FMT(IROp->ElementSize == IR::OpSize::i32Bit || IROp->ElementSize == IR::OpSize::i64Bit, "Wrong element size");
@@ -45,7 +84,12 @@ DEF_OP(CASPair) {
     // ISA limitations. But by making them 64-bit, Firestorm can rename.
     mov(ARMEmitter::Size::i64Bit, CaspalDst0, Expected0);
     mov(ARMEmitter::Size::i64Bit, CaspalDst1, Expected1);
-    caspal(EmitSize, CaspalDst0, CaspalDst1, Desired0, Desired1, MemSrc);
+    if (Desired0 != TMP1 && Desired1 != TMP1 && CaspalDst0 != TMP1 && CaspalDst1 != TMP1) {
+      const uint32_t PairBytes = EmitSize == ARMEmitter::Size::i64Bit ? 16 : 8;
+      EmitLSEAtomicGuarded(this, MemSrc, PairBytes, [&] { caspal(EmitSize, CaspalDst0, CaspalDst1, Desired0, Desired1, MemSrc); });
+    } else {
+      caspal(EmitSize, CaspalDst0, CaspalDst1, Desired0, Desired1, MemSrc);
+    }
 
     if (CaspalDst0 != Dst0) {
       mov(ARMEmitter::Size::i64Bit, Dst0, CaspalDst0);
@@ -104,10 +148,10 @@ DEF_OP(CAS) {
 
   if (CTX->HostFeatures.SupportsAtomics) {
     if (Expected == Dst && Dst != MemSrc && Dst != Desired) {
-      casal(SubEmitSize, Dst, Desired, MemSrc);
+      EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { casal(SubEmitSize, Dst, Desired, MemSrc); });
     } else {
       mov(EmitSize, TMP2, Expected);
-      casal(SubEmitSize, TMP2, Desired, MemSrc);
+      EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { casal(SubEmitSize, TMP2, Desired, MemSrc); });
       mov(EmitSize, Dst, TMP2.R());
     }
   } else {
@@ -156,7 +200,7 @@ DEF_OP(AtomicSwap) {
                                                           ARMEmitter::SubRegSize::i8Bit;
 
   if (CTX->HostFeatures.SupportsAtomics) {
-    ldswpal(SubEmitSize, Src, GetReg(Node), MemSrc);
+    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldswpal(SubEmitSize, Src, GetReg(Node), MemSrc); });
   } else {
     ARMEmitter::BackwardLabel LoopTop;
     (void)Bind(&LoopTop);
@@ -176,7 +220,7 @@ DEF_OP(AtomicFetchAdd) {
   auto Src = GetReg(Op->Value);
 
   if (CTX->HostFeatures.SupportsAtomics) {
-    ldaddal(SubEmitSize, Src, GetReg(Node), MemSrc);
+    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldaddal(SubEmitSize, Src, GetReg(Node), MemSrc); });
   } else {
     ARMEmitter::BackwardLabel LoopTop;
     (void)Bind(&LoopTop);
@@ -198,7 +242,7 @@ DEF_OP(AtomicFetchSub) {
 
   if (CTX->HostFeatures.SupportsAtomics) {
     neg(EmitSize, TMP2, Src);
-    ldaddal(SubEmitSize, TMP2, GetReg(Node), MemSrc);
+    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldaddal(SubEmitSize, TMP2, GetReg(Node), MemSrc); });
   } else {
     ARMEmitter::BackwardLabel LoopTop;
     (void)Bind(&LoopTop);
@@ -220,7 +264,7 @@ DEF_OP(AtomicFetchAnd) {
 
   if (CTX->HostFeatures.SupportsAtomics) {
     mvn(EmitSize, TMP2, Src);
-    ldclral(SubEmitSize, TMP2, GetReg(Node), MemSrc);
+    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldclral(SubEmitSize, TMP2, GetReg(Node), MemSrc); });
   } else {
     ARMEmitter::BackwardLabel LoopTop;
     (void)Bind(&LoopTop);
@@ -241,7 +285,7 @@ DEF_OP(AtomicFetchCLR) {
   auto Src = GetReg(Op->Value);
 
   if (CTX->HostFeatures.SupportsAtomics) {
-    ldclral(SubEmitSize, Src, GetReg(Node), MemSrc);
+    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldclral(SubEmitSize, Src, GetReg(Node), MemSrc); });
   } else {
     ARMEmitter::BackwardLabel LoopTop;
     (void)Bind(&LoopTop);
@@ -262,7 +306,7 @@ DEF_OP(AtomicFetchOr) {
   auto Src = GetReg(Op->Value);
 
   if (CTX->HostFeatures.SupportsAtomics) {
-    ldsetal(SubEmitSize, Src, GetReg(Node), MemSrc);
+    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldsetal(SubEmitSize, Src, GetReg(Node), MemSrc); });
   } else {
     ARMEmitter::BackwardLabel LoopTop;
     (void)Bind(&LoopTop);
@@ -283,7 +327,7 @@ DEF_OP(AtomicFetchXor) {
   auto Src = GetReg(Op->Value);
 
   if (CTX->HostFeatures.SupportsAtomics) {
-    ldeoral(SubEmitSize, Src, GetReg(Node), MemSrc);
+    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldeoral(SubEmitSize, Src, GetReg(Node), MemSrc); });
   } else {
     ARMEmitter::BackwardLabel LoopTop;
     (void)Bind(&LoopTop);
@@ -309,7 +353,7 @@ DEF_OP(AtomicFetchNeg) {
     (void)Bind(&LoopTop);
     mov(EmitSize, TMP4, TMP2);
     neg(EmitSize, TMP3, TMP2);
-    casal(SubEmitSize, TMP2, TMP3, MemSrc);
+    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { casal(SubEmitSize, TMP2, TMP3, MemSrc); });
     sub(EmitSize, TMP3, TMP2, TMP4);
     (void)cbnz(EmitSize, TMP3, &LoopTop);
     mov(EmitSize, GetReg(Node), TMP2.R());
@@ -347,7 +391,7 @@ DEF_OP(AtomicFetchCmpCondAdd) {
   cmp(RegSize, TMP2, Threshold);
   csel(RegSize, TMP4, Addend, ARMEmitter::Reg::zr, cc);
   add(RegSize, TMP4, TMP2, TMP4);
-  casal(MemSize, TMP3, TMP4, Addr);
+  EmitLSEAtomicGuarded(this, Addr, SubRegSizeBytes(MemSize), [&] { casal(MemSize, TMP3, TMP4, Addr); });
 
   cmp(RegSize, TMP2, TMP3);
   mov(RegSize, TMP2, TMP3);
@@ -382,7 +426,7 @@ DEF_OP(AtomicFetchParityCondAdd) {
   tst(ARMEmitter::Size::i32Bit, TMP4, 0b1);
   csel(RegSize, TMP4, Addend, ARMEmitter::Reg::zr, cc);
   add(RegSize, TMP4, TMP2, TMP4);
-  casal(MemSize, TMP3, TMP4, Addr);
+  EmitLSEAtomicGuarded(this, Addr, SubRegSizeBytes(MemSize), [&] { casal(MemSize, TMP3, TMP4, Addr); });
 
   cmp(RegSize, TMP2, TMP3);
   mov(RegSize, TMP2, TMP3);
