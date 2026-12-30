@@ -1,0 +1,379 @@
+From b6c3cc5ff8716ea31b2bdd4a5e538ec4706edd82 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 30 Dec 2026 00:33:02 -0300
+Subject: [PATCH] winemac: restore opted-in launcher tray icons and offer a
+ scoped native Quit action
+
+
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index eda4600b667473d67038fbd5db53b259c472747a..619d298c4e88e93d4e687c54c3debb4a49544267 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -40,6 +40,8 @@
+ extern CGFloat macdrv_primary_notch_strip(void);
+ 
+ 
++#define WineRestoreTrayWindowNotification @"WineRestoreTrayWindowNotification"
++
+ @class WineEventQueue;
+ @class WineWindow;
+ @protocol WineClipCursorHandler;
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 38b469275d693c534547350554900aa335a2717e..a23ea361cd429188f2294babc080dd1c2fa5af20 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -2867,8 +2867,6 @@ - (void) notifyAccessoryHelpersToActivate
+     - (void) wineHostAppDidActivate:(NSNotification *)note
+     {
+         NSRunningApplication *hostApp;
+-        WineWindow *front = nil, *root;
+-        NSWindowCollectionBehavior behavior;
+ 
+         if (!is_no_dock_accessory_process()) return;
+ 
+@@ -2885,6 +2883,23 @@ - (void) wineHostAppDidActivate:(NSNotification *)note
+         hostApp = [self matchingOtherWineAppForUserInfo:note.userInfo];
+         if (!hostApp) return;
+ 
++        if (![self raiseWineWindowForUser:targets != nil] && targets.count == 1 &&
++            [@"1" isEqualToString:[NSProcessInfo processInfo].environment[@"BLACKWINE_LAUNCHER_TRAY"]])
++        {
++            /* The launcher closed its Win32 window to the tray. Ask its own
++               status item to restore it through the application's callback. */
++            [[NSDistributedNotificationCenter defaultCenter]
++                postNotificationName:WineRestoreTrayWindowNotification
++                              object:@([NSProcessInfo processInfo].processIdentifier).stringValue
++                            userInfo:nil deliverImmediately:YES];
++        }
++    }
++
++    - (BOOL) raiseWineWindowForUser:(BOOL)explicitRequest
++    {
++        WineWindow *front = nil, *root;
++        NSWindowCollectionBehavior behavior;
++
+         /* A Dock click may come from a different desktop. Use the window server's
+            front-to-back order across Spaces before considering minimized windows.
+            NSApp.windows is unordered and includes invisible Wine helper panels. */
+@@ -2915,13 +2930,13 @@ - (void) wineHostAppDidActivate:(NSNotification *)note
+                 }
+             }
+         }
+-        if (!front) return;
++        if (!front) return NO;
+ 
+         /* Move only the requested window family. Native fullscreen owns its
+            Space and must keep the normal AppKit switch-to-Space behavior. */
+         root = [front ancestorWineWindow];
+         behavior = [root collectionBehavior];
+-        if (targets && ![root isOnActiveSpace] && !root.fullscreen &&
++        if (explicitRequest && ![root isOnActiveSpace] && !root.fullscreen &&
+             !([root styleMask] & NSWindowStyleMaskFullScreen) &&
+             !(behavior & NSWindowCollectionBehaviorCanJoinAllSpaces))
+             [root setCollectionBehavior:behavior | NSWindowCollectionBehaviorMoveToActiveSpace];
+@@ -2929,7 +2944,7 @@ - (void) wineHostAppDidActivate:(NSNotification *)note
+         if ([NSApp isHidden]) [NSApp unhide:nil];
+         if ([root isMiniaturized]) [root deminiaturize:self];
+         if ([front isMiniaturized]) [front deminiaturize:self];
+-        if (targets) [self noteUserActivationForWindow:front];
++        if (explicitRequest) [self noteUserActivationForWindow:front];
+         pendingActivationWindowNumber = [NSApp isActive] ? 0 : [front windowNumber];
+         [self tryToActivateIgnoringOtherApps:YES];
+ 
+@@ -2940,6 +2955,7 @@ - (void) wineHostAppDidActivate:(NSNotification *)note
+ 
+         if ([root collectionBehavior] != behavior)
+             [root setCollectionBehavior:behavior];
++        return YES;
+     }
+ 
+     - (void) otherWineAppWillActivate:(NSNotification *)note
+@@ -3394,6 +3410,14 @@ static void PerformRequest(void *info)
+ }
+ }
+ 
++void macdrv_raise_status_item_owner(void)
++{
++    OnMainThreadAsync(^{
++        [[WineApplicationController sharedController] raiseWineWindowForUser:YES];
++    });
++}
++
++
+ /***********************************************************************
+  *              OnMainThreadAsync
+  *
+diff --git a/dlls/winemac.drv/cocoa_status_item.m b/dlls/winemac.drv/cocoa_status_item.m
+index de5a30ff42049a74e5f8677e5d2f33de065e54e1..13ad89d9e02229cc3f1fd418820b0f4eefac351b 100644
+--- a/dlls/winemac.drv/cocoa_status_item.m
++++ b/dlls/winemac.drv/cocoa_status_item.m
+@@ -20,6 +20,7 @@
+ 
+ #import "config.h"
+ #import "macdrv.h"
++#import "macdrv_res.h"
+ 
+ #import <Cocoa/Cocoa.h>
+ #import "cocoa_app.h"
+@@ -34,6 +35,7 @@ @interface WineStatusItem : NSView
+     WineEventQueue* queue;
+     NSTrackingArea* trackingArea;
+     NSImage* image;
++    NSTimeInterval lastRestoreTime;
+ }
+ 
+ @property (retain, nonatomic) NSStatusItem* item;
+@@ -47,7 +49,7 @@ @implementation WineStatusItem
+ 
+ @synthesize item, queue, image;
+ 
+-    - (id) initWithEventQueue:(WineEventQueue*)inQueue
++    - (id) initWithEventQueue:(WineEventQueue*)inQueue ownerPID:(int)pid
+     {
+         NSStatusBar* statusBar = [NSStatusBar systemStatusBar];
+         CGFloat thickness = [statusBar thickness];
+@@ -63,6 +65,11 @@ - (id) initWithEventQueue:(WineEventQueue*)inQueue
+                 [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+ 
+             queue = inQueue;
++            if (pid > 1)
++                [[NSDistributedNotificationCenter defaultCenter]
++                    addObserver:self selector:@selector(restoreLauncher:)
++                    name:WineRestoreTrayWindowNotification object:@(pid).stringValue
++                    suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+ 
+             trackingArea = [[NSTrackingArea alloc] initWithRect:[self bounds]
+                                                         options:NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+@@ -102,6 +109,7 @@ - (void) removeFromStatusBar
+         {
+             NSStatusBar* statusBar = [NSStatusBar systemStatusBar];
+             [statusBar removeStatusItem:item];
++            [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
+             [item setView:nil];
+ 
+             [queue discardEventsPassingTest:^BOOL (macdrv_event* event){
+@@ -126,29 +134,76 @@ - (void) activateForStatusItemClick
+         }
+     }
+ 
+-    - (void) postMouseButtonEvent:(NSEvent*)nsevent;
++    - (void) postButton:(NSInteger)button down:(BOOL)down count:(NSInteger)count point:(CGPoint)point restore:(BOOL)restore
++    {
++        macdrv_event* event = macdrv_create_event(STATUS_ITEM_MOUSE_BUTTON, nil);
++        event->status_item_mouse_button.item = self;
++        event->status_item_mouse_button.button = button;
++        event->status_item_mouse_button.down = down;
++        event->status_item_mouse_button.count = count;
++        event->status_item_mouse_button.restore = restore;
++        event->status_item_mouse_button.x = floor(point.x);
++        event->status_item_mouse_button.y = floor(point.y);
++        [queue postEvent:event];
++        macdrv_release_event(event);
++    }
++
++    - (void) postMouseButtonEvent:(NSEvent*)nsevent
+     {
+-        macdrv_event* event;
+         NSUInteger typeMask = NSEventMaskFromType([nsevent type]);
+         CGPoint point = CGEventGetLocation([nsevent CGEvent]);
+         BOOL down = (typeMask & (NSEventMaskLeftMouseDown |
+                                  NSEventMaskRightMouseDown |
+                                  NSEventMaskOtherMouseDown)) != 0;
++        if (down) [self activateForStatusItemClick];
++        [self postButton:nsevent.buttonNumber down:down count:nsevent.clickCount
++                   point:cgpoint_win_from_mac_screen(point) restore:NO];
++    }
+ 
+-        if (down)
+-            [self activateForStatusItemClick];
++    - (void) restoreLauncher:(id)sender
++    {
++        if (![NSThread isMainThread])
++        {
++            dispatch_async(dispatch_get_main_queue(), ^{ [self restoreLauncher:sender]; });
++            return;
++        }
+ 
++        /* Dock activation and reopen can both arrive for a single click. */
++        NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
++        if (!item || now - lastRestoreTime < [NSEvent doubleClickInterval]) return;
++        lastRestoreTime = now;
++        CGPoint point = [NSEvent mouseLocation];
++        point.y = NSMaxY([NSScreen screens].firstObject.frame) - point.y;
+         point = cgpoint_win_from_mac_screen(point);
++        [self postButton:0 down:YES count:1 point:point restore:YES];
++        [self postButton:0 down:NO count:1 point:point restore:YES];
++    }
+ 
+-        event = macdrv_create_event(STATUS_ITEM_MOUSE_BUTTON, nil);
+-        event->status_item_mouse_button.item = self;
+-        event->status_item_mouse_button.button = [nsevent buttonNumber];
+-        event->status_item_mouse_button.down = down;
+-        event->status_item_mouse_button.count = [nsevent clickCount];
+-        event->status_item_mouse_button.x = floor(point.x);
+-        event->status_item_mouse_button.y = floor(point.y);
+-        [queue postEvent:event];
+-        macdrv_release_event(event);
++    - (void) quitLauncher:(NSMenuItem*)sender
++    {
++        NSRunningApplication *host = sender.representedObject;
++        if (item && !host.terminated) [host terminate];
++    }
++
++    - (void) showLauncherMenu:(int)pid
++    {
++        NSRunningApplication *host = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
++        if (!item || host.terminated || ![host.bundleIdentifier hasPrefix:@"io.blackwine.shortcut."]) return;
++
++        /* This launcher treats both buttons as Show. Give its managed session
++           a Quit command without replacing other programs' Windows menus. */
++        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
++        NSString *name = host.localizedName;
++        NSDictionary *strings = (NSDictionary *)localized_strings;
++        NSMenuItem *show = [menu addItemWithTitle:strings[@(STRING_MENU_ITEM_BRING_ALL_TO_FRONT)] ?: name
++                                         action:@selector(restoreLauncher:) keyEquivalent:@""];
++        show.target = self;
++        [menu addItem:[NSMenuItem separatorItem]];
++        NSString *title = [NSString stringWithFormat:strings[@(STRING_MENU_ITEM_QUIT_APPNAME)] ?: @"Quit %@", name];
++        NSMenuItem *quit = [menu addItemWithTitle:title action:@selector(quitLauncher:) keyEquivalent:@""];
++        quit.target = self;
++        quit.representedObject = host;
++        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, 0) inView:self];
+     }
+ 
+ 
+@@ -255,17 +310,25 @@ - (void) rightMouseUp:(NSEvent*)event
+  *
+  * Creates a new status item in the status bar.
+  */
+-WineStatusItem *macdrv_create_status_item(WineEventQueue *queue)
++WineStatusItem *macdrv_create_status_item(WineEventQueue *queue, int owner_pid)
+ {
+     __block WineStatusItem* statusItem;
+ 
+     OnMainThread(^{
+-        statusItem = [[WineStatusItem alloc] initWithEventQueue:queue];
++        statusItem = [[WineStatusItem alloc] initWithEventQueue:queue ownerPID:owner_pid];
+     });
+ 
+     return statusItem;
+ }
+ 
++void macdrv_show_status_item_menu(WineStatusItem *item, int host_pid)
++{
++    OnMainThreadAsync(^{
++        [item showLauncherMenu:host_pid];
++    });
++}
++
++
+ /***********************************************************************
+  *              macdrv_destroy_status_item
+  *
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 7e7f1925bf1e56dae49aacf6376acf578512d429..d64c72d7caa2b8a5b1bf259a8691829cbedebad6 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -415,6 +415,7 @@ extern CGDisplayModeRef macdrv_find_notch_twin(CFArrayRef modes, CGDisplayModeRe
+             WineStatusItem     *item;
+             int                 button;
+             bool                down;
++            bool                restore;
+             int                 count;
+             int                 x;
+             int                 y;
+@@ -630,7 +631,9 @@ extern void macdrv_get_input_source_info(CFDataRef* uchr,CGEventSourceKeyboardTy
+ 
+ 
+ /* systray / status item */
+-extern WineStatusItem *macdrv_create_status_item(WineEventQueue *queue);
++extern WineStatusItem *macdrv_create_status_item(WineEventQueue *queue, int owner_pid);
++extern void macdrv_raise_status_item_owner(void);
++extern void macdrv_show_status_item_menu(WineStatusItem *item, int host_pid);
+ extern void macdrv_destroy_status_item(WineStatusItem *item);
+ extern void macdrv_set_status_item_image(WineStatusItem *item, CGImageRef cgimage);
+ extern void macdrv_set_status_item_tooltip(WineStatusItem *item, CFStringRef cftip);
+diff --git a/dlls/winemac.drv/systray.c b/dlls/winemac.drv/systray.c
+index 3109fb42e464a93a1fc4b8d1372f95d08be9994f..c36577edad64d275a1d96b5977fa2a808c45b6c9 100644
+--- a/dlls/winemac.drv/systray.c
++++ b/dlls/winemac.drv/systray.c
+@@ -80,6 +80,28 @@ static struct tray_icon *get_icon(HWND owner, UINT id)
+ }
+ 
+ 
++/* Explorer owns the NSStatusItems for all apps in the prefix. Use the
++   window owner's actual macOS PID to route Dock restores to one icon. */
++static int status_item_owner_pid(HWND hwnd)
++{
++    OBJECT_ATTRIBUTES attr = { .Length = sizeof(attr) };
++    CLIENT_ID cid = {0};
++    HANDLE thread;
++    int pid = 0;
++
++    cid.UniqueThread = ULongToHandle(NtUserGetWindowThread(hwnd, NULL));
++    if (!cid.UniqueThread || NtOpenThread(&thread, THREAD_QUERY_LIMITED_INFORMATION, &attr, &cid)) return 0;
++    SERVER_START_REQ(get_thread_times)
++    {
++        req->handle = wine_server_obj_handle(thread);
++        if (!wine_server_call(req)) pid = reply->unix_pid;
++    }
++    SERVER_END_REQ;
++    NtClose(thread);
++    return pid;
++}
++
++
+ /***********************************************************************
+  *              modify_icon
+  *
+@@ -112,7 +134,7 @@ static BOOL modify_icon(struct tray_icon *icon, NOTIFYICONDATAW *nid)
+                 {
+                     struct macdrv_thread_data *thread_data = macdrv_init_thread_data();
+ 
+-                    icon->status_item = macdrv_create_status_item(thread_data->queue);
++                    icon->status_item = macdrv_create_status_item(thread_data->queue, status_item_owner_pid(icon->owner));
+                     if (icon->status_item)
+                     {
+                         TRACE("created status item %p\n", icon->status_item);
+@@ -337,6 +359,7 @@ void macdrv_status_item_mouse_button(const macdrv_event *event)
+         if (icon->status_item == event->status_item_mouse_button.item)
+         {
+             UINT msg;
++            LRESULT host_pid;
+ 
+             switch (event->status_item_mouse_button.button)
+             {
+@@ -353,7 +376,13 @@ void macdrv_status_item_mouse_button(const macdrv_event *event)
+             else if (event->status_item_mouse_button.count % 2 == 0)
+                 msg += WM_LBUTTONDBLCLK - WM_LBUTTONDOWN;
+ 
+-            send_message(icon->owner, WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS, 0, 0);
++            host_pid = send_message(icon->owner, WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS, msg, 0);
++            if (event->status_item_mouse_button.restore && host_pid <= 1) return;
++            if (host_pid > 1 && event->status_item_mouse_button.button == 1)
++            {
++                if (msg == WM_RBUTTONUP) macdrv_show_status_item_menu(icon->status_item, host_pid);
++                return;
++            }
+ 
+             if (!notify_owner(icon, msg, event->status_item_mouse_button.x, event->status_item_mouse_button.y))
+                 return;
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 4950124b72edb27f50e78e8e73d95e1ab909a0ba..2196c922f78fdb1b6b1ad3aef459736c3fef8020 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1964,6 +1964,14 @@ LRESULT macdrv_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+     case WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS:
+         activate_on_following_focus();
+         TRACE("WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS time %u\n", activate_on_focus_time);
++        /* Explorer is shared. Only the owner knows which BlackWine host
++           launched it and whether the launcher requested native tray actions. */
++        if (getenv("BLACKWINE_LAUNCHER_TRAY") && !strcmp(getenv("BLACKWINE_LAUNCHER_TRAY"), "1") &&
++            getenv("BLACKWINE_HOST_PID"))
++        {
++            if (wp == WM_LBUTTONUP) macdrv_raise_status_item_owner();
++            return atoi(getenv("BLACKWINE_HOST_PID"));
++        }
+         return 0;
+     case WM_MACDRV_INACTIVE_WINDOW_COMMAND:
+         perform_inactive_window_command(hwnd, wp, lp);

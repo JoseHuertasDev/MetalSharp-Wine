@@ -1,0 +1,96 @@
+From 72cedc12d2a8b18e8dc0c080d48ec02febac84e4 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 16 Dec 2026 16:08:27 -0300
+Subject: [PATCH] winemac,win32u: use linear scaling when Retina is off and
+ default to ClearType
+
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 6ed8f8b957d833844bd3edb75d1110d5c4c3163a..fe92862228d0e7ebe54826b46446618239fc2c1f 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -6138,9 +6138,9 @@ static DWORD_ENTRY( CARETWIDTH, 1, DESKTOP_KEY, "CaretWidth" );
+ static DWORD_ENTRY( DPISCALINGVER, 0, DESKTOP_KEY, "DpiScalingVer" );
+ static DWORD_ENTRY( FOCUSBORDERHEIGHT, 1, DESKTOP_KEY, "FocusBorderHeight" );
+ static DWORD_ENTRY( FOCUSBORDERWIDTH, 1, DESKTOP_KEY, "FocusBorderWidth" );
+-static DWORD_ENTRY( FONTSMOOTHINGCONTRAST, 0, DESKTOP_KEY, "FontSmoothingGamma" );
++static DWORD_ENTRY( FONTSMOOTHINGCONTRAST, 1400, DESKTOP_KEY, "FontSmoothingGamma" );
+ static DWORD_ENTRY( FONTSMOOTHINGORIENTATION, FE_FONTSMOOTHINGORIENTATIONRGB, DESKTOP_KEY, "FontSmoothingOrientation" );
+-static DWORD_ENTRY( FONTSMOOTHINGTYPE, FE_FONTSMOOTHINGSTANDARD, DESKTOP_KEY, "FontSmoothingType" );
++static DWORD_ENTRY( FONTSMOOTHINGTYPE, FE_FONTSMOOTHINGCLEARTYPE, DESKTOP_KEY, "FontSmoothingType" );
+ static DWORD_ENTRY( FOREGROUNDFLASHCOUNT, 3, DESKTOP_KEY, "ForegroundFlashCount" );
+ static DWORD_ENTRY( FOREGROUNDLOCKTIMEOUT, 0, DESKTOP_KEY, "ForegroundLockTimeout" );
+ static DWORD_ENTRY( LOGPIXELS, 0, DESKTOP_KEY, "LogPixels" );
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index fb39eb414add8db8bedf01e57848b25ebb97d7a0..81a8e82e3f5edd54e739222ba73868b913ce4131 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -618,7 +618,7 @@ - (void) addCALayerHostViewWithContextId:(CAContextID)contextId
+ 
+         CALayerHost* host = [CALayerHost layer];
+         [host setContextId:contextId];
+-        host.magnificationFilter = kCAFilterNearest;
++        host.magnificationFilter = kCAFilterLinear;
+         host.contentsScale = retina_on ? 2.0 : 1.0;
+         host.frame = self.layer.bounds;
+         host.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+@@ -646,7 +646,7 @@ - (void) setRemoteChildHost:(CAContextID)contextId frame:(CGRect)frame visible:(
+             host.anchorPoint = CGPointZero;
+             host.masksToBounds = YES;
+             host.zPosition = 1;
+-            host.magnificationFilter = kCAFilterNearest;
++            host.magnificationFilter = kCAFilterLinear;
+             host.contentsScale = retina_on ? 2.0 : 1.0;
+             [self.layer addSublayer:host];
+             [_caLayerHosts setObject:host forKey:@(contextId)];
+@@ -668,8 +668,8 @@ - (void) removeCALayerHostView:(CAContextID)contextId
+     - (void) setLayerRetinaProperties:(BOOL)mode
+     {
+         [self layer].contentsScale = mode ? 2.0 : 1.0;
+-        [self layer].minificationFilter = mode ? kCAFilterLinear : kCAFilterNearest;
+-        [self layer].magnificationFilter = mode ? kCAFilterLinear : kCAFilterNearest;
++        [self layer].minificationFilter = kCAFilterLinear;
++        [self layer].magnificationFilter = kCAFilterLinear;
+     }
+ 
+     - (void) setRetinaMode:(BOOL)mode
+@@ -922,7 +922,7 @@ - (CALayer*) makeBackingLayer
+         CAMetalLayer *layer = macdrv_d3dmetal_used ? [WineMetalLayer layer] : [CAMetalLayer layer];
+         layer.device = _device;
+         layer.framebufferOnly = YES;
+-        layer.magnificationFilter = kCAFilterNearest;
++        layer.magnificationFilter = kCAFilterLinear;
+         layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+         layer.contentsScale = retina_on ? 2.0 : 1.0;
+         return layer;
+@@ -3933,7 +3933,7 @@ - (instancetype) initWithHwnd:(void*)newHwnd bounds:(CGRect)bounds
+ 
+     offscreen_layer.device = (id<MTLDevice>)device;
+     offscreen_layer.framebufferOnly = YES;
+-    offscreen_layer.magnificationFilter = kCAFilterNearest;
++    offscreen_layer.magnificationFilter = kCAFilterLinear;
+     offscreen_layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+     offscreen_layer.contentsScale = retina_on ? 2.0 : 1.0;
+     [offscreen_layer setBounds:cgrect_mac_from_win(bounds)];
+@@ -4046,7 +4046,7 @@ - (void) dealloc
+         child->layer = [[CALayer alloc] init];
+         child->layer.anchorPoint = CGPointZero;
+         child->layer.position = CGPointZero;
+-        child->layer.magnificationFilter = kCAFilterNearest;
++        child->layer.magnificationFilter = kCAFilterLinear;
+         child->layer.contentsScale = retina_on ? 2.0 : 1.0;
+         child->context = [[CAContext contextWithCGSConnection:CGSMainConnectionID()
+                                                       options:[NSDictionary dictionary]] retain];
+diff --git a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
+index f672bc27d5c15ed2778bb9172a4ea69a6649b266..14905bd662b77bf6279550499b8195d5e6d539fe 100644
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -181,7 +181,7 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+                     colorspace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                     image = CGImageCreate(width, height, 8, 32, width * 4, colorspace,
+                                           kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little, provider, NULL,
+-                                          retina_on, kCGRenderingIntentDefault);
++                                          true, kCGRenderingIntentDefault);
+                     CGColorSpaceRelease(colorspace);
+                     CGDataProviderRelease(provider);
+                     if (image)

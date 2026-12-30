@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Check out the source trees the build scripts use, into src/. In a clone of this repository they
 # are submodules pinned to the commits a release was built from:
-#   src/wine         Wine 12.0-rc1 + MetalSharp (branch source/wine of this repository)
-#   src/FEX          FEX-2610 + MetalSharp (branch source/fex), with its own submodules
+#   src/wine         Wine 12.0-rc1 + MetalSharp (BlackWine fork, branch blackwine/wine)
+#   src/FEX          FEX-2610 + MetalSharp (BlackWine fork, branch blackwine/fex), with its own submodules
 #   src/winemetalgl  WineMetalGL, arm64 Wine module (branch source/winemetalgl)
 #   src/mullion      Mullion (DXMT fork, aaf2tbz/mullion); its work goes upstream as pull requests
 #   src/wfdxcompat   WFDXCompat + the ARM64EC launcher companion (branch source/wfdxcompat)
@@ -27,17 +27,19 @@
 set -e
 source ${0:A:h}/env.sh
 if [[ -f $ROOT/.gitmodules ]] && git -C $ROOT rev-parse --git-dir >/dev/null 2>&1; then
+  git -C $ROOT submodule sync -- src/wine src/FEX
   git -C $ROOT submodule update --init src/wine src/FEX src/winemetalgl src/mullion src/wfdxcompat src/lkd src/neptune src/d3dmetal-native src/metalvulkan src/metalvr
   [[ ${1:-} = x86_64 ]] && git -C $ROOT submodule update --init src/wine-x86_64
 else
   REPO=${METALSHARP_WINE_REPO:-https://github.com/metalsharp/MetalSharp-Wine.git}
+  BW_REPO=${BLACKWINE_METALSHARP_REPO:-https://github.com/JoseHuertasDev/MetalSharp-Wine.git}
   clone() {  # clone <dir> <url> <branch>
     [[ -e $ROOT/src/$1/.git ]] && { echo "src/$1: already present"; return; }
     git clone --branch $3 --single-branch $2 $ROOT/src/$1
   }
   mkdir -p $ROOT/src
-  clone wine $REPO source/wine
-  clone FEX $REPO source/fex
+  clone wine $BW_REPO blackwine/wine
+  clone FEX $BW_REPO blackwine/fex
   clone winemetalgl $REPO source/winemetalgl
   clone wfdxcompat $REPO source/wfdxcompat
   clone lkd $REPO source/lkd

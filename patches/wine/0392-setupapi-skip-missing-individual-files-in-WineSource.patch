@@ -1,0 +1,143 @@
+From ace9937f751c4e8ed0ca4699c4a33cfbf4099f49 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Sat, 19 Dec 2026 00:23:38 -0300
+Subject: [PATCH] setupapi: skip missing individual files in [WineSourceDirs]
+ sections
+
+Previously copy_files_callback() only skipped a [WineSourceDirs] section
+when the entire source directory did not exist. When the directory existed
+(such as share/wine/fonts/) but an individual file listed in wine.inf
+[FontFiles] (such as arial.ttf) was missing, SetupCommitFileQueueW()
+entered an infinite SPFILENOTIFY_NEEDMEDIA retry loop because
+SetupDefaultQueueCallbackW() returns FILEOP_DOIT with the same path.
+
+Skip missing non-resource source files when queuing [WineSourceDirs]
+sections so wineboot --init completes cleanly instead of hanging at 100%
+CPU, while keeping public SetupQueueCopySectionW() behavior unchanged.
+
+diff --git a/dlls/setupapi/install.c b/dlls/setupapi/install.c
+index f069e3b46ce497dac4cebc1e725aba6a0fc01a20..529fee8a920b37b8a73ec8d5552fdb65714c6488 100644
+--- a/dlls/setupapi/install.c
++++ b/dlls/setupapi/install.c
+@@ -155,6 +155,7 @@ static BOOL copy_files_callback( HINF hinf, PCWSTR field, void *arg )
+     INFCONTEXT context;
+     struct files_callback_info *info = arg;
+     WCHAR src_root[MAX_PATH], *p;
++    BOOL from_wine_source_dir = FALSE;
+ 
+     if (!info->src_root)
+     {
+@@ -180,6 +181,7 @@ static BOOL copy_files_callback( HINF hinf, PCWSTR field, void *arg )
+                      debugstr_w(field), debugstr_w(src_root) );
+                 return TRUE;
+             }
++            from_wine_source_dir = TRUE;
+         }
+         else
+         {
+@@ -191,6 +193,9 @@ static BOOL copy_files_callback( HINF hinf, PCWSTR field, void *arg )
+     if (field[0] == '@')  /* special case: copy single file */
+         SetupQueueDefaultCopyW( info->queue, info->layout ? info->layout : hinf,
+                 info->src_root ? info->src_root : src_root, field+1, field+1, info->copy_flags );
++    else if (from_wine_source_dir)
++        queue_copy_section_skip_missing( info->queue, src_root,
++                info->layout ? info->layout : hinf, hinf, field, info->copy_flags );
+     else
+         SetupQueueCopySectionW( info->queue, info->src_root ? info->src_root : src_root,
+                 info->layout ? info->layout : hinf, hinf, field, info->copy_flags );
+diff --git a/dlls/setupapi/queue.c b/dlls/setupapi/queue.c
+index bea68177b896f6ee713789c6ace5d3d4cc6dab66..194a7e0ee7c36577f5ee56798f191e9c36ad8f23 100644
+--- a/dlls/setupapi/queue.c
++++ b/dlls/setupapi/queue.c
+@@ -768,8 +768,8 @@ BOOL WINAPI SetupQueueCopySectionA( HSPFILEQ queue, PCSTR src_root, HINF hinf, H
+ /***********************************************************************
+  *            SetupQueueCopySectionW   (SETUPAPI.@)
+  */
+-BOOL WINAPI SetupQueueCopySectionW( HSPFILEQ queue, PCWSTR src_root, HINF hinf, HINF hlist,
+-                                    PCWSTR section, DWORD style )
++static BOOL queue_copy_section_internal( HSPFILEQ queue, PCWSTR src_root, HINF hinf, HINF hlist,
++                                         PCWSTR section, DWORD style, BOOL skip_missing )
+ {
+     WCHAR src_root_buffer[MAX_PATH], src_path[MAX_PATH], src_file[MAX_PATH], dst_file[MAX_PATH], *dest_dir;
+     INFCONTEXT context;
+@@ -778,8 +778,8 @@ BOOL WINAPI SetupQueueCopySectionW( HSPFILEQ queue, PCWSTR src_root, HINF hinf,
+     BOOL ret = FALSE;
+     DWORD len;
+ 
+-    TRACE("queue %p, src_root %s, hinf %p, hlist %p, section %s, style %#lx.\n",
+-            queue, debugstr_w(src_root), hinf, hlist, debugstr_w(section), style);
++    TRACE("queue %p, src_root %s, hinf %p, hlist %p, section %s, style %#lx, skip_missing %d.\n",
++            queue, debugstr_w(src_root), hinf, hlist, debugstr_w(section), style, skip_missing);
+ 
+     if (!src_root)
+     {
+@@ -819,6 +819,36 @@ BOOL WINAPI SetupQueueCopySectionW( HSPFILEQ queue, PCWSTR src_root, HINF hinf,
+ 
+         get_source_info( hinf, src_file, &params, src_root_buffer, src_path );
+ 
++        if (skip_missing && src_file[0] != '@')
++        {
++            WCHAR full_path[MAX_PATH];
++            size_t root_len = lstrlenW( src_root_buffer );
++            size_t sub_len = params.SourcePath ? lstrlenW( params.SourcePath ) : 0;
++            size_t file_len = lstrlenW( src_file );
++            BOOL root_sep = root_len > 0 && src_root_buffer[root_len - 1] != '\\';
++            BOOL sub_sep = sub_len > 0 && params.SourcePath[sub_len - 1] != '\\';
++
++            if (root_len + root_sep + sub_len + sub_sep + file_len < ARRAY_SIZE( full_path ))
++            {
++                lstrcpyW( full_path, src_root_buffer );
++                if (root_sep) lstrcatW( full_path, L"\\" );
++                if (sub_len)
++                {
++                    lstrcatW( full_path, params.SourcePath );
++                    if (sub_sep) lstrcatW( full_path, L"\\" );
++                }
++                lstrcatW( full_path, src_file );
++                if (GetFileAttributesW( full_path ) == INVALID_FILE_ATTRIBUTES)
++                {
++                    ERR( "%s: source file %s is missing, skipping\n",
++                         debugstr_w(section), debugstr_w(full_path) );
++                    free( (WCHAR *)params.SourceDescription );
++                    free( (WCHAR *)params.SourceTagfile );
++                    continue;
++                }
++            }
++        }
++
+         if (!SetupQueueCopyIndirectW( &params )) goto end;
+ 
+         free( (WCHAR *)params.SourceDescription );
+@@ -832,6 +862,20 @@ end:
+ }
+ 
+ 
++BOOL queue_copy_section_skip_missing( HSPFILEQ queue, PCWSTR src_root, HINF hinf, HINF hlist,
++                                      PCWSTR section, DWORD style )
++{
++    return queue_copy_section_internal( queue, src_root, hinf, hlist, section, style, TRUE );
++}
++
++
++BOOL WINAPI SetupQueueCopySectionW( HSPFILEQ queue, PCWSTR src_root, HINF hinf, HINF hlist,
++                                    PCWSTR section, DWORD style )
++{
++    return queue_copy_section_internal( queue, src_root, hinf, hlist, section, style, FALSE );
++}
++
++
+ /***********************************************************************
+  *            SetupQueueDeleteSectionA   (SETUPAPI.@)
+  */
+diff --git a/dlls/setupapi/setupapi_private.h b/dlls/setupapi/setupapi_private.h
+index d902272990768743160223c7a3ceb2a02137eaef..b6279a76d7d1f9639856f2f2910b072403c2da06 100644
+--- a/dlls/setupapi/setupapi_private.h
++++ b/dlls/setupapi/setupapi_private.h
+@@ -103,5 +103,7 @@ extern OSVERSIONINFOW OsVersionInfo;
+ 
+ extern BOOL create_fake_dll( const WCHAR *name, const WCHAR *source );
+ extern void cleanup_fake_dlls(void);
++extern BOOL queue_copy_section_skip_missing( HSPFILEQ queue, PCWSTR src_root, HINF hinf, HINF hlist,
++                                             PCWSTR section, DWORD style );
+ 
+ #endif /* __SETUPAPI_PRIVATE_H */

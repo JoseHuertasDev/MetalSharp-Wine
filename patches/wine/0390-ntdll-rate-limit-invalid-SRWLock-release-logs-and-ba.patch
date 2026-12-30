@@ -1,0 +1,81 @@
+From 0a7e3626c4a03b4bd01c412005694e236ebdf3c9 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Fri, 18 Dec 2026 16:09:33 -0300
+Subject: [PATCH] ntdll: rate-limit invalid SRWLock release logs and bail out
+ without clobbering state
+
+Titles such as Marvel's Spider-Man Remastered repeatedly call
+ReleaseSRWLockExclusive() on unowned SRWLock slots in hot paths (40,911
+occurrences / 3.8 MB of stderr log spam in a single session on Apple M1).
+
+Previously RtlReleaseSRWLockExclusive() logged ERR() on every iteration of
+the CAS loop, still cleared owners = 0 (risking clobbering shared readers),
+executed an unnecessary InterlockedCompareExchange(), and called
+RtlWakeAddressAll() (acquiring the futex queue spinlock) even when the lock
+was completely unowned. Similarly, RtlReleaseSRWLockShared() underflowed
+owners when called on an unowned lock.
+
+Return early when the lock is not held in the expected mode, logging ERR()
+for the first 8 occurrences per function and downgrading subsequent hits to
+WARN() so diagnostics remain visible without flooding stderr or taking
+spurious futex wake locks on hot paths.
+
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+index f4090d5ed23c6a46c1138da630971adc44576fed..233a6e8f7ce4c95f39558e743cbf51acdb351fb1 100644
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -589,14 +589,20 @@ void WINAPI RtlReleaseSRWLockExclusive( RTL_SRWLOCK *lock )
+ {
+     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
+     union { struct srw_lock s; LONG l; } old, new;
++    static LONG unowned_err_count;
+ 
+     do
+     {
+         old.s = *u.s;
++        if (!(old.s.exclusive_waiters & 1))
++        {
++            if (InterlockedIncrement( &unowned_err_count ) <= 8)
++                ERR("Lock %p is not owned exclusive!\n", lock);
++            else
++                WARN("Lock %p is not owned exclusive!\n", lock);
++            return;
++        }
+         new = old;
+-
+-        if (!(old.s.exclusive_waiters & 1)) ERR("Lock %p is not owned exclusive!\n", lock);
+-
+         new.s.owners = 0;
+         new.s.exclusive_waiters &= ~1;
+     } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
+@@ -614,15 +620,26 @@ void WINAPI RtlReleaseSRWLockShared( RTL_SRWLOCK *lock )
+ {
+     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
+     union { struct srw_lock s; LONG l; } old, new;
++    static LONG unowned_err_count;
+ 
+     do
+     {
+         old.s = *u.s;
++        if ((old.s.exclusive_waiters & 1) || !old.s.owners)
++        {
++            if (InterlockedIncrement( &unowned_err_count ) <= 8)
++            {
++                if (old.s.exclusive_waiters & 1) ERR("Lock %p is owned exclusive!\n", lock);
++                else ERR("Lock %p is not owned shared!\n", lock);
++            }
++            else
++            {
++                if (old.s.exclusive_waiters & 1) WARN("Lock %p is owned exclusive!\n", lock);
++                else WARN("Lock %p is not owned shared!\n", lock);
++            }
++            return;
++        }
+         new = old;
+-
+-        if (old.s.exclusive_waiters & 1) ERR("Lock %p is owned exclusive!\n", lock);
+-        else if (!old.s.owners) ERR("Lock %p is not owned shared!\n", lock);
+-
+         --new.s.owners;
+     } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
+ 

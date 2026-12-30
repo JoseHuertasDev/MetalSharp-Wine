@@ -1,0 +1,580 @@
+From 75f36a41ce925e576b457abbf9a6db1700d04fda Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Mon, 28 Dec 2026 09:13:59 -0300
+Subject: [PATCH] winemac: composite visible GDI WS_CHILD windows above
+ client_view
+
+
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 3b571a74efe53510dbade8d06943ae9462f1a232..4a5541def7820d291001651b3b12bdf406b3f592 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -281,6 +281,9 @@ @interface WineContentView : WineBaseView <NSTextInput, NSViewLayerContentScaleD
+ 
+     WineMetalView *_metalView;
+     NSMutableDictionary<NSNumber*, CALayerHost*>* _caLayerHosts;
++    CALayer *_childOverlayLayer;
++    CAShapeLayer *_childOverlayMask;
++    BOOL _hasChildOverlay;
+ @public
+     void *d3dmetal_client_surface;
+ }
+@@ -298,6 +301,8 @@ - (WineMetalView*) newMetalViewWithDevice:(id<MTLDevice>)device;
+     - (void) addCALayerHostViewWithContextId:(CAContextID)contextId;
+     - (void) removeCALayerHostView:(CAContextID)contextId;
+     - (void) setRemoteChildHost:(CAContextID)contextId frame:(CGRect)frame visible:(BOOL)visible;
++    - (void) setChildOverlayPath:(CGPathRef)path;
++    - (void) updateChildOverlayLayer;
+ 
+ @end
+ 
+@@ -409,6 +414,9 @@ - (void) dealloc
+         [glContexts release];
+         [pendingGlContexts release];
+         [_caLayerHosts release];
++        [_childOverlayLayer removeFromSuperlayer];
++        [_childOverlayLayer release];
++        [_childOverlayMask release];
+         [_ioSurface release];
+         [super dealloc];
+     }
+@@ -460,6 +468,65 @@ - (void) setIOSurface:(IOSurface*)surface
+         [surface retain];
+         [_ioSurface release];
+         _ioSurface = surface;
++        if (_hasChildOverlay)
++            [self updateChildOverlayLayer];
++    }
++
++    - (void) updateChildOverlayLayer
++    {
++        [CATransaction begin];
++        [CATransaction setDisableActions:YES];
++        if (!_hasChildOverlay || !_ioSurface)
++        {
++            if (_childOverlayLayer)
++                _childOverlayLayer.hidden = YES;
++        }
++        else
++        {
++            CGFloat scale = retina_on ? 2.0 : 1.0;
++            CGFloat w = IOSurfaceGetWidth((IOSurfaceRef)_ioSurface) / scale;
++            CGFloat h = IOSurfaceGetHeight((IOSurfaceRef)_ioSurface) / scale;
++
++            if (!_childOverlayLayer)
++            {
++                _childOverlayLayer = [[CALayer alloc] init];
++                _childOverlayLayer.anchorPoint = CGPointZero;
++                _childOverlayLayer.position = CGPointZero;
++                _childOverlayLayer.zPosition = 0.5;
++                _childOverlayLayer.contentsGravity = kCAGravityResize;
++                _childOverlayLayer.minificationFilter = kCAFilterLinear;
++                _childOverlayLayer.magnificationFilter = kCAFilterLinear;
++                _childOverlayLayer.masksToBounds = YES;
++                [self.layer addSublayer:_childOverlayLayer];
++            }
++            _childOverlayLayer.frame = CGRectMake(0, 0, w, h);
++            _childOverlayLayer.contentsScale = scale;
++            _childOverlayLayer.contents = _ioSurface;
++            _childOverlayLayer.mask = _childOverlayMask;
++            _childOverlayLayer.hidden = NO;
++        }
++        [CATransaction commit];
++    }
++
++    - (void) setChildOverlayPath:(CGPathRef)path
++    {
++        [CATransaction begin];
++        [CATransaction setDisableActions:YES];
++        if (path)
++        {
++            if (!_childOverlayMask)
++                _childOverlayMask = [[CAShapeLayer alloc] init];
++            _childOverlayMask.path = path;
++            _hasChildOverlay = YES;
++        }
++        else
++        {
++            _hasChildOverlay = NO;
++            if (_childOverlayMask)
++                _childOverlayMask.path = NULL;
++        }
++        [self updateChildOverlayLayer];
++        [CATransaction commit];
+     }
+ 
+     - (void) setHasShape:(BOOL)has_shape
+@@ -692,6 +759,9 @@ - (void) setRetinaMode:(BOOL)mode
+         for (CALayerHost* host in [_caLayerHosts allValues])
+             host.contentsScale = mode ? 2.0 : 1.0;
+ 
++        if (_hasChildOverlay)
++            [self updateChildOverlayLayer];
++
+         [super setRetinaMode:mode];
+     }
+ 
+@@ -3544,6 +3614,40 @@ void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rec
+ }
+ }
+ 
++void macdrv_window_set_gdi_child_overlay(WineWindow *window, const CGRect *rects, int count)
++{
++@autoreleasepool
++{
++    CGRect *rects_copy = NULL;
++    if (rects && count > 0)
++    {
++        rects_copy = malloc(count * sizeof(CGRect));
++        if (!rects_copy) return;
++        memcpy(rects_copy, rects, count * sizeof(CGRect));
++    }
++
++    OnMainThreadAsync(^{
++        NSView *content_view = [window contentView];
++        if ([content_view isKindOfClass:[WineContentView class]])
++        {
++            if (rects_copy && count > 0)
++            {
++                CGMutablePathRef path = CGPathCreateMutable();
++                for (int i = 0; i < count; i++)
++                    CGPathAddRect(path, NULL, cgrect_mac_from_win(rects_copy[i]));
++                [(WineContentView*)content_view setChildOverlayPath:path];
++                CGPathRelease(path);
++            }
++            else
++            {
++                [(WineContentView*)content_view setChildOverlayPath:NULL];
++            }
++        }
++        free(rects_copy);
++    });
++}
++}
++
+ 
+ /***********************************************************************
+  *              macdrv_window_shape_changed
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index a421cbbdf4429dc3c898668dfe6a5b538c3babd5..4826bbbc263f5a69523d9d7de9f5bcd39bec946f 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -257,6 +257,8 @@ extern void macdrv_ime_set_text(HWND hwnd, CFStringRef text, bool complete,
+     unsigned int        per_pixel_alpha : 1;    /* is window using per-pixel alpha? */
+     unsigned int        minimized : 1;          /* is window minimized? */
+     unsigned int        fullscreen : 1;         /* is the window visible rect fullscreen? (unrelated to native AppKit/Cocoa fullscreen) */
++    unsigned int        gdi_child_painted : 1;  /* WS_CHILD window has been painted to top-level window_surface */
++    unsigned int        has_gdi_child_overlay : 1; /* top-level window displays GDI WS_CHILD overlay above client_view */
+ 
+     /* MetalSharp: a window whose parent is in another process draws into this remote layer (window.c) */
+     WineRemoteChild    *remote_child;
+@@ -265,6 +267,8 @@ extern void macdrv_ime_set_text(HWND hwnd, CFStringRef text, bool complete,
+     CFMutableArrayRef   d3dmetal_client_surfaces;   /* the client surfaces D3DMetal draws to (d3dmetal.c) */
+ };
+ 
++extern void macdrv_update_gdi_child_overlay(HWND toplevel, const RECT *dirty_in_surface);
++
+ struct macdrv_client_surface
+ {
+     struct client_surface   client;
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 9a8800f75802df32ed61c8ac0e0b96196efef527..7e7f1925bf1e56dae49aacf6376acf578512d429 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -553,6 +553,7 @@ extern void macdrv_order_cocoa_window(WineWindow *window, WineWindow *prev,
+ extern void macdrv_get_cocoa_window_frame(WineWindow *window, CGRect* out_frame);
+ extern void macdrv_set_cocoa_parent_window(WineWindow *window, WineWindow *parent);
+ extern void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rect, CGRect dirty);
++extern void macdrv_window_set_gdi_child_overlay(WineWindow *window, const CGRect *rects, int count);
+ extern void macdrv_window_shape_changed(WineWindow *window, bool has_shape);
+ extern void macdrv_set_window_shape(WineWindow *window, const CGRect *rects, int count);
+ extern void macdrv_set_window_alpha(WineWindow *window, CGFloat alpha);
+diff --git a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
+index 14905bd662b77bf6279550499b8195d5e6d539fe..206fa11c905e2df3c3ebe6790451121ea7615e44 100644
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -230,12 +230,18 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+ 
+     if (shape_changed) macdrv_window_shape_changed(surface->window, !!shape_bits);
+ 
++    {
++        RECT dirty_vis = *dirty;
++        OffsetRect(&dirty_vis, rect->left, rect->top);
++        macdrv_update_gdi_child_overlay(window_surface->hwnd, &dirty_vis);
++    }
++
+     /* The window may have been previously drawn with client_surface, for example, when the window
+      * had been a target for a D3D swapchain. Hide the client_view so that it doesn't occlude the
+-     * content in the window_surface */
++     * content in the window_surface, unless a visible GDI child overlay is composited on top. */
+     if ((data = get_win_data(window_surface->hwnd)))
+     {
+-        if (data->client_view)
++        if (data->client_view && !data->has_gdi_child_overlay)
+         {
+             macdrv_set_view_hidden(data->client_view, TRUE);
+             data->client_view = NULL;
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index c7e6705246dd239a094dbc272e5b698c933e32da..4950124b72edb27f50e78e8e73d95e1ab909a0ba 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1238,6 +1238,7 @@ static void macdrv_client_surface_destroy(struct client_surface *client)
+ static void macdrv_client_surface_detach(struct client_surface *client)
+ {
+     struct macdrv_client_surface *surface = impl_from_client_surface(client);
++    HWND toplevel = client->toplevel;
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
+@@ -1253,6 +1254,7 @@ static void macdrv_client_surface_detach(struct client_surface *client)
+         }
+ 
+         macdrv_dispose_view(surface->cocoa_view);
++        if (toplevel) macdrv_update_gdi_child_overlay(toplevel, NULL);
+     }
+ }
+ 
+@@ -1274,6 +1276,7 @@ static void macdrv_client_surface_present(struct client_surface *client, HDC hdc
+ {
+     struct macdrv_client_surface *surface = impl_from_client_surface(client);
+     struct macdrv_win_data *data;
++    BOOL view_changed = FALSE;
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
+@@ -1283,8 +1286,227 @@ static void macdrv_client_surface_present(struct client_surface *client, HDC hdc
+         if (data->client_view) macdrv_set_view_hidden(data->client_view, TRUE);
+         macdrv_set_view_hidden(surface->cocoa_view, FALSE);
+         data->client_view = surface->cocoa_view;
++        view_changed = TRUE;
+     }
+     release_win_data(data);
++    if (view_changed && surface->client.toplevel)
++        macdrv_update_gdi_child_overlay(surface->client.toplevel, NULL);
++}
++
++struct gdi_child_candidate
++{
++    HWND hwnd;
++    BOOL painted;
++    BOOL newly_painted;
++};
++
++static inline BOOL rect_intersect(RECT *dst, const RECT *a, const RECT *b)
++{
++    dst->left   = max(a->left, b->left);
++    dst->top    = max(a->top, b->top);
++    dst->right  = min(a->right, b->right);
++    dst->bottom = min(a->bottom, b->bottom);
++    return dst->left < dst->right && dst->top < dst->bottom;
++}
++
++static BOOL append_overlay_rect(CGRect **arr, int *count, int *cap, const RECT *r)
++{
++    if (*count >= *cap)
++    {
++        int new_cap = *cap ? *cap * 2 : 16;
++        CGRect *grown = realloc(*arr, new_cap * sizeof(CGRect));
++        if (!grown) return FALSE;
++        *arr = grown;
++        *cap = new_cap;
++    }
++    (*arr)[(*count)++] = cgrect_from_rect(*r);
++    return TRUE;
++}
++
++/***********************************************************************
++ *              macdrv_update_gdi_child_overlay
++ *
++ * Composite visible same-process GDI WS_CHILD windows above a top-level
++ * window's Metal/GL/Vulkan client_view using a masked CALayer sharing
++ * the top-level window's GDI IOSurface.
++ */
++void macdrv_update_gdi_child_overlay(HWND toplevel, const RECT *dirty_in_surface)
++{
++    struct macdrv_win_data *data;
++    BOOL has_3d, had_overlay;
++    RECT top_visible;
++    CFIndex total_count = 0, i;
++    struct gdi_child_candidate stack_cands[32];
++    struct gdi_child_candidate *cands = stack_cands;
++    int cand_count = 0;
++    CGRect *overlay_rects = NULL;
++    int overlay_count = 0, overlay_cap = 0;
++    UINT dpi;
++    HRGN hrgn = NULL;
++
++    if (!toplevel || toplevel == NtUserGetDesktopWindow()) return;
++
++    if (!(data = get_win_data(toplevel))) return;
++    if (!data->cocoa_window)
++    {
++        release_win_data(data);
++        return;
++    }
++
++    has_3d = (data->client_view != NULL) ||
++             (data->d3dmetal_client_surfaces && CFArrayGetCount(data->d3dmetal_client_surfaces) > 0);
++    had_overlay = data->has_gdi_child_overlay;
++    top_visible = data->rects.visible;
++
++    if (!has_3d && !had_overlay && !dirty_in_surface)
++    {
++        release_win_data(data);
++        return;
++    }
++
++    total_count = win_datas ? CFDictionaryGetCount(win_datas) : 0;
++    if (total_count > 1)
++    {
++        const void *stack_vals[64];
++        const void **vals = stack_vals;
++        if (total_count > (CFIndex)ARRAY_SIZE(stack_vals))
++            vals = malloc(total_count * sizeof(void *));
++        if (vals)
++        {
++            CFDictionaryGetKeysAndValues(win_datas, NULL, vals);
++            for (i = 0; i < total_count; i++)
++            {
++                const struct macdrv_win_data *entry = vals[i];
++                if (!entry || entry->cocoa_window || entry->remote_child || entry->client_view)
++                    continue;
++                if (entry->d3dmetal_client_surfaces && CFArrayGetCount(entry->d3dmetal_client_surfaces) > 0)
++                    continue;
++                if (cand_count >= (int)ARRAY_SIZE(stack_cands))
++                {
++                    struct gdi_child_candidate *grown;
++                    int new_cap = (cand_count == (int)ARRAY_SIZE(stack_cands)) ? 64 : cand_count * 2;
++                    if (cands == stack_cands)
++                    {
++                        grown = malloc(new_cap * sizeof(*grown));
++                        if (grown) memcpy(grown, stack_cands, cand_count * sizeof(*grown));
++                    }
++                    else
++                    {
++                        grown = realloc(cands, new_cap * sizeof(*grown));
++                    }
++                    if (!grown) break;
++                    cands = grown;
++                }
++                cands[cand_count].hwnd = entry->hwnd;
++                cands[cand_count].painted = entry->gdi_child_painted;
++                cands[cand_count].newly_painted = FALSE;
++                cand_count++;
++            }
++            if (vals != stack_vals) free(vals);
++        }
++    }
++    release_win_data(data);
++
++    if (cand_count == 0 && !had_overlay)
++    {
++        if (cands != stack_cands) free(cands);
++        return;
++    }
++
++    dpi = NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI);
++
++    for (i = 0; i < cand_count; i++)
++    {
++        HWND child = cands[i].hwnd;
++        DWORD style, ex_style;
++        RECT child_win_rect, clipped, dummy;
++
++        if (NtUserGetAncestor(child, GA_ROOT) != toplevel) continue;
++        if (!NtUserIsWindowVisible(child)) continue;
++
++        style = NtUserGetWindowLongW(child, GWL_STYLE);
++        if (!(style & WS_CHILD)) continue;
++        ex_style = NtUserGetWindowLongW(child, GWL_EXSTYLE);
++        if (ex_style & WS_EX_TRANSPARENT) continue;
++
++        if (!NtUserGetWindowRect(child, &child_win_rect, dpi)) continue;
++        if (!rect_intersect(&clipped, &child_win_rect, &top_visible)) continue;
++        OffsetRect(&clipped, -top_visible.left, -top_visible.top);
++
++        if (dirty_in_surface && rect_intersect(&dummy, &clipped, dirty_in_surface))
++        {
++            if (!cands[i].painted) cands[i].newly_painted = TRUE;
++            cands[i].painted = TRUE;
++        }
++
++        if (cands[i].painted && has_3d)
++        {
++            BOOL used_rgn = FALSE;
++            if (!hrgn) hrgn = NtGdiCreateRectRgn(0, 0, 0, 0);
++            if (hrgn)
++            {
++                INT rgn_type = NtUserGetWindowRgnEx(child, hrgn, 0);
++                if (rgn_type == SIMPLEREGION || rgn_type == COMPLEXREGION)
++                {
++                    DWORD rgn_size = NtGdiGetRegionData(hrgn, 0, NULL);
++                    RGNDATA *rgn_data = rgn_size ? malloc(rgn_size) : NULL;
++                    if (rgn_data && NtGdiGetRegionData(hrgn, rgn_size, rgn_data))
++                    {
++                        const RECT *rrects = (const RECT *)rgn_data->Buffer;
++                        DWORD r;
++                        int ox = child_win_rect.left - top_visible.left;
++                        int oy = child_win_rect.top - top_visible.top;
++                        used_rgn = TRUE;
++                        for (r = 0; r < rgn_data->rdh.nCount; r++)
++                        {
++                            RECT rr = rrects[r];
++                            OffsetRect(&rr, ox, oy);
++                            if (rect_intersect(&rr, &rr, &clipped))
++                                append_overlay_rect(&overlay_rects, &overlay_count, &overlay_cap, &rr);
++                        }
++                    }
++                    free(rgn_data);
++                }
++            }
++            if (!used_rgn)
++                append_overlay_rect(&overlay_rects, &overlay_count, &overlay_cap, &clipped);
++        }
++    }
++
++    if (hrgn) NtGdiDeleteObjectApp(hrgn);
++
++    if ((data = get_win_data(toplevel)))
++    {
++        for (i = 0; i < cand_count; i++)
++        {
++            if (cands[i].newly_painted)
++            {
++                struct macdrv_win_data *cd = (struct macdrv_win_data *)CFDictionaryGetValue(win_datas, cands[i].hwnd);
++                if (cd) cd->gdi_child_painted = 1;
++            }
++        }
++
++        if (data->cocoa_window)
++        {
++            BOOL cur_has_3d = (data->client_view != NULL) ||
++                              (data->d3dmetal_client_surfaces && CFArrayGetCount(data->d3dmetal_client_surfaces) > 0);
++            BOOL new_has_overlay = (overlay_count > 0 && cur_has_3d);
++
++            if (new_has_overlay || data->has_gdi_child_overlay)
++            {
++                TRACE("toplevel %p gdi child overlay count=%d has_3d=%d\n", toplevel,
++                      new_has_overlay ? overlay_count : 0, cur_has_3d);
++                macdrv_window_set_gdi_child_overlay(data->cocoa_window,
++                                                    new_has_overlay ? overlay_rects : NULL,
++                                                    new_has_overlay ? overlay_count : 0);
++                data->has_gdi_child_overlay = new_has_overlay;
++            }
++        }
++        release_win_data(data);
++    }
++
++    free(overlay_rects);
++    if (cands != stack_cands) free(cands);
+ }
+ 
+ static const struct client_surface_funcs macdrv_client_surface_funcs =
+@@ -1421,11 +1643,15 @@ LRESULT macdrv_DesktopWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+ void macdrv_DestroyWindow(HWND hwnd)
+ {
+     struct macdrv_win_data *data;
++    HWND root = NULL;
+ 
+     TRACE("%p\n", hwnd);
+ 
+     if (!(data = get_win_data(hwnd))) return;
+ 
++    if (!data->cocoa_window)
++        root = NtUserGetAncestor(hwnd, GA_ROOT);
++
+     if (data->drag_event) NtSetEvent(data->drag_event, NULL);
+ 
+     destroy_cocoa_window(data);
+@@ -1443,6 +1669,9 @@ void macdrv_DestroyWindow(HWND hwnd)
+     CFDictionaryRemoveValue(win_datas, hwnd);
+     release_win_data(data);
+     free(data);
++
++    if (root && root != hwnd)
++        macdrv_update_gdi_child_overlay(root, NULL);
+ }
+ 
+ 
+@@ -1498,6 +1727,7 @@ void macdrv_SetLayeredWindowAttributes(HWND hwnd, COLORREF key, BYTE alpha, DWOR
+ void macdrv_SetParent(HWND hwnd, HWND parent, HWND old_parent)
+ {
+     struct macdrv_win_data *data;
++    HWND old_root, new_root;
+ 
+     TRACE("%p, %p, %p\n", hwnd, parent, old_parent);
+ 
+@@ -1514,9 +1744,15 @@ void macdrv_SetParent(HWND hwnd, HWND parent, HWND old_parent)
+     }
+     else  /* new top level window */
+     {
++        data->gdi_child_painted = 0;
+         create_cocoa_window(data);
+     }
+     release_win_data(data);
++
++    old_root = (old_parent && old_parent != NtUserGetDesktopWindow()) ? NtUserGetAncestor(old_parent, GA_ROOT) : NULL;
++    new_root = (parent && parent != NtUserGetDesktopWindow()) ? NtUserGetAncestor(parent, GA_ROOT) : NULL;
++    if (old_root) macdrv_update_gdi_child_overlay(old_root, NULL);
++    if (new_root && new_root != old_root) macdrv_update_gdi_child_overlay(new_root, NULL);
+ }
+ 
+ 
+@@ -1528,13 +1764,21 @@ void macdrv_SetParent(HWND hwnd, HWND parent, HWND old_parent)
+ void macdrv_SetWindowRgn(HWND hwnd, HRGN hrgn, BOOL redraw)
+ {
+     struct macdrv_win_data *data;
++    BOOL is_child = FALSE;
+ 
+     TRACE("%p, %p, %d\n", hwnd, hrgn, redraw);
+ 
+     if ((data = get_win_data(hwnd)))
+     {
++        is_child = !data->cocoa_window;
+         sync_window_region(data, hrgn);
+         release_win_data(data);
++        if (is_child)
++        {
++            HWND root = NtUserGetAncestor(hwnd, GA_ROOT);
++            if (root && root != hwnd)
++                macdrv_update_gdi_child_overlay(root, NULL);
++        }
+     }
+     else
+     {
+@@ -1872,7 +2116,18 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
+           debugstr_window_rects(new_rects), new_style, swp_flags, surface);
+ 
+     if (data->remote_child) notify_remote_host(data);
+-    if (!data->cocoa_window) goto done;
++    if (!data->cocoa_window)
++    {
++        if (!(new_style & WS_VISIBLE))
++            data->gdi_child_painted = 0;
++        release_win_data(data);
++        {
++            HWND root = NtUserGetAncestor(hwnd, GA_ROOT);
++            if (root && root != hwnd)
++                macdrv_update_gdi_child_overlay(root, NULL);
++        }
++        return;
++    }
+ 
+     if (data->on_screen)
+     {
+@@ -1923,8 +2178,13 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
+         data->fullscreen = fullscreen;
+     }
+ 
+-done:
+-    release_win_data(data);
++    {
++        BOOL refresh_overlay = data->has_gdi_child_overlay &&
++            !EqualRect(&data->rects.visible, &old_rects.visible);
++        release_win_data(data);
++        if (refresh_overlay)
++            macdrv_update_gdi_child_overlay(hwnd, NULL);
++    }
+ }
+ 
+ 

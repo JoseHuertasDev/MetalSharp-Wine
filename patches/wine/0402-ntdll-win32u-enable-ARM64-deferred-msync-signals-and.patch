@@ -1,0 +1,85 @@
+From 6f705ad618a1d460cca5a78a82b314dfaf717667 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Thu, 24 Dec 2026 17:56:48 -0300
+Subject: [PATCH] ntdll, win32u: enable ARM64 deferred msync signals and
+ throttle NtUserGetAsyncKeyState event checks
+
+
+diff --git a/dlls/ntdll/unix/msync.c b/dlls/ntdll/unix/msync.c
+index d9b772547c8143ad4bc7e4288a3506bcc57a5c4c..683d9f4317d00a36579859c8603d999bc6123683 100644
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -148,7 +148,7 @@ static __thread sigset_t msync_lock_sigset;
+ 
+ /* Native probes supply controlled handlers. Real ARM Wine retains masking
+  * until its complete suspension and context protocol is separately verified. */
+-#if defined(__APPLE__) && (defined(__x86_64__) || defined(MSYNC_GATE_NATIVE_TEST))
++#if defined(__APPLE__) && (defined(__x86_64__) || defined(__aarch64__) || defined(MSYNC_GATE_NATIVE_TEST))
+ #define MSYNC_USE_DEFERRED_SIGNALS
+ #endif
+ 
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+index ad4b03ea5e49fb16b0fc2bac306e9950053b259e..371be5e1c7ac925443e52b9c16b210d72a2b80ec 100644
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -1849,6 +1849,12 @@ static void int_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     struct thread_data *data = init_handler( sigcontext );
+     HANDLE handle;
+ 
++    if (msync_defer_signal( data, signal ))
++    {
++        leave_handler( data, sigcontext );
++        return;
++    }
++
+     if (p__wine_ctrl_routine)
+     {
+         if (!NtCreateThreadEx( &handle, THREAD_ALL_ACCESS, NULL, NtCurrentProcess(),
+@@ -1894,6 +1900,12 @@ static void quit_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     ucontext_t *sigcontext = _sigcontext;
+     struct thread_data *data = init_handler( sigcontext );
+ 
++    if (msync_defer_signal( data, signal ))
++    {
++        leave_handler( data, sigcontext );
++        return;
++    }
++
+     if (is_inside_syscall( data, SP_sig(sigcontext) )) abort_thread(0);
+     user_mode_abort_thread( 0, get_syscall_frame( data ));
+ }
+@@ -1936,6 +1948,12 @@ static void usr1_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     CHPE_V2_CPU_AREA_INFO *chpe;
+     CONTEXT context;
+ 
++    if (msync_defer_signal( data, signal ))
++    {
++        leave_handler( data, sigcontext );
++        return;
++    }
++
+     extern const ULONG_PTR __wine_syscall_dispatcher_kernel_stack_ptr;
+     extern const ULONG_PTR __wine_syscall_dispatcher_user_stack;
+     extern const ULONG_PTR __wine_unix_call_dispatcher_kernel_stack_ptr;
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index f15b4c68efd4c684180836daf653f0a71b7469c6..8a19e49f36da4ae06e1f5fbad70b9414ed516845 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -903,7 +903,16 @@ SHORT WINAPI NtUserGetAsyncKeyState( INT key )
+ 
+     if (key < 0 || key >= 256) return 0;
+ 
+-    check_for_events( QS_ALLINPUT );
++    {
++        static DWORD last_event_check;
++        DWORD now = NtGetTickCount();
++        DWORD prev = __atomic_load_n( &last_event_check, __ATOMIC_RELAXED );
++        if (now - prev >= 2)
++        {
++            __atomic_store_n( &last_event_check, now, __ATOMIC_RELAXED );
++            check_for_events( QS_ALLINPUT );
++        }
++    }
+ 
+     while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
+         state = desktop_shm->keystate[key];

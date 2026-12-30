@@ -1,0 +1,32 @@
+From f389295a71da1079f69d580bb2b01a3968e8d43e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 16 Dec 2026 19:42:58 -0300
+Subject: [PATCH] blackwine: match WINE_MONO_VERSION to bundled 11.3.0 release
+
+
+diff --git a/dlls/appwiz.cpl/addons.c b/dlls/appwiz.cpl/addons.c
+index 59ea00bb349485849201fd8f56e6e064e2217078..a70578f00dae3e09d48783a94a76a46230491893 100644
+--- a/dlls/appwiz.cpl/addons.c
++++ b/dlls/appwiz.cpl/addons.c
+@@ -56,7 +56,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(appwizcpl);
+ #define GECKO_SHA "???"
+ #endif
+ 
+-#define MONO_VERSION "11.3.99"
++#define MONO_VERSION "11.3.0"
+ #if defined(__i386__) || defined(__x86_64__)
+ #define MONO_ARCH "x86"
+ #define MONO_SHA "a4e31f2cacdd79c41cf0899e5e5f23af6bc871ed6462d50716e32cd3a024adeb"
+diff --git a/dlls/mscoree/mscoree_private.h b/dlls/mscoree/mscoree_private.h
+index 3a53b94a1be031c084ec11934faed176728e43d0..f4638b9ab1c54cd7208cb1f45aa978266035f1ee 100644
+--- a/dlls/mscoree/mscoree_private.h
++++ b/dlls/mscoree/mscoree_private.h
+@@ -45,7 +45,7 @@ extern HRESULT assembly_get_runtime_version(ASSEMBLY *assembly, LPSTR *version);
+ extern HRESULT assembly_get_vtable_fixups(ASSEMBLY *assembly, VTableFixup **fixups, DWORD *count);
+ extern HRESULT assembly_get_native_entrypoint(ASSEMBLY *assembly, NativeEntryPointFunc *func);
+ 
+-#define WINE_MONO_VERSION "11.3.99"
++#define WINE_MONO_VERSION "11.3.0"
+ 
+ /* Mono embedding */
+ typedef struct _MonoDomain MonoDomain;

@@ -1,0 +1,349 @@
+From db6ec1f4295a6b093c4201bfa717af2d98986b3d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 23 Dec 2026 11:15:37 -0300
+Subject: [PATCH] JIT/ARM64: handle unaligned LSE atomics via user-space
+ trampoline
+
+Guard ARM64 LSE atomic ops (CASAL/CASPAL/LD*AL/SWPAL) with an alignment check and route unaligned accesses to a user-space dispatcher trampoline instead of trapping through kernel SIGBUS/0x80000002 (cuts MW4 alignment faults ~88k -> 0 and startup 12m -> ~16s).
+
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+index 682257ca36f63d8837849c84ed9ec33e6b31236b..e19fd35f268fd2ec46a86fdb10ab964afc89089d 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -871,6 +871,62 @@ void Dispatcher::EmitDispatcher() {
+     brk(SuspendMagic);
+   }
+ #endif
++  {
++    // User-space trampoline for unaligned ARM64 LSE atomic instructions (CASAL/CASPAL/LD*AL/SWPAL).
++    // Caller emits: blr TMP1; b Done; Aligned: <LSE instr>; Done:
++    // So LR points to `b Done` and *(uint32_t*)(LR + 4) is the exact 32-bit LSE instruction.
++    static_assert(offsetof(FEXCore::Core::CpuStateFrame, Pointers.UnalignedAtomicTrampoline) <= 32760);
++    static_assert(offsetof(FEXCore::Core::CpuStateFrame, Pointers.HandleUnalignedAtomicHelper) <= 32760);
++    UnalignedAtomicTrampolineAddress = GetCursorAddress<uint64_t>();
++
++    // Stack frame (768 bytes, 16-byte aligned):
++    //   [SP +   0 .. 239]: x0..x29 (GPRs[0..29])
++    //   [SP + 240]:        x30 / LR (GPRs[30])
++    //   [SP + 248]:        NZCV
++    //   [SP + 256 .. 767]: q0..q31
++    sub(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::rsp, ARMEmitter::Reg::rsp, 768);
++    for (uint32_t i = 0; i < 30; i += 2) {
++      stp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XRegister(i), ARMEmitter::XRegister(i + 1), ARMEmitter::Reg::rsp, i * 8);
++    }
++    mrs(ARMEmitter::XReg::x0, ARMEmitter::SystemRegister::NZCV);
++    stp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XReg::lr, ARMEmitter::XReg::x0, ARMEmitter::Reg::rsp, 30 * 8);
++    for (uint32_t i = 0; i < 32; i += 2) {
++      stp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::QRegister(i), ARMEmitter::QRegister(i + 1), ARMEmitter::Reg::rsp, 256 + i * 16);
++    }
++
++    mov(ARMEmitter::Size::i64Bit, ARMEmitter::XReg::x0, STATE);
++    add(ARMEmitter::Size::i64Bit, ARMEmitter::XReg::x1, ARMEmitter::Reg::rsp, 0);
++    ldr(ARMEmitter::WReg::w2, ARMEmitter::XReg::lr, 4);
++
++#ifdef ARCHITECTURE_arm64ec
++    ldr(ARMEmitter::XReg::x9, ARMEmitter::XReg::x18, TEB_CPU_AREA_OFFSET);
++    LoadConstant(ARMEmitter::Size::i32Bit, ARMEmitter::Reg::r10, 1);
++    strb(ARMEmitter::WReg::w10, ARMEmitter::XReg::x9, CPU_AREA_IN_SYSCALL_CALLBACK_OFFSET);
++#endif
++
++    ldr(ARMEmitter::XReg::x3, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.HandleUnalignedAtomicHelper));
++    if (!CTX->Config.DisableVixlIndirectCalls) [[unlikely]] {
++      GenerateIndirectRuntimeCall<bool, void*, uint64_t*, uint32_t>(ARMEmitter::Reg::r3);
++    } else {
++      blr(ARMEmitter::Reg::r3);
++    }
++
++#ifdef ARCHITECTURE_arm64ec
++    ldr(ARMEmitter::XReg::x9, ARMEmitter::XReg::x18, TEB_CPU_AREA_OFFSET);
++    strb(ARMEmitter::WReg::zr, ARMEmitter::XReg::x9, CPU_AREA_IN_SYSCALL_CALLBACK_OFFSET);
++#endif
++
++    for (uint32_t i = 0; i < 32; i += 2) {
++      ldp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::QRegister(i), ARMEmitter::QRegister(i + 1), ARMEmitter::Reg::rsp, 256 + i * 16);
++    }
++    ldp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XReg::lr, ARMEmitter::XReg::x0, ARMEmitter::Reg::rsp, 30 * 8);
++    msr(ARMEmitter::SystemRegister::NZCV, ARMEmitter::XReg::x0);
++    for (uint32_t i = 0; i < 30; i += 2) {
++      ldp<ARMEmitter::IndexType::OFFSET>(ARMEmitter::XRegister(i), ARMEmitter::XRegister(i + 1), ARMEmitter::Reg::rsp, i * 8);
++    }
++    add(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::rsp, ARMEmitter::Reg::rsp, 768);
++    ret();
++  }
+   (void)Bind(&l_CTX);
+   dc64(reinterpret_cast<uintptr_t>(CTX));
+   (void)Bind(&l_Sleep);
+@@ -2955,6 +3011,7 @@ void Dispatcher::InitThreadPointers(FEXCore::Core::InternalThreadState* Thread)
+ #ifdef _WIN32
+     Ptrs.SuspendTrapHandler = SuspendTrapHandlerAddress;
+ #endif
++    Ptrs.UnalignedAtomicTrampoline = UnalignedAtomicTrampolineAddress;
+ 
+     // Fill in the fallback handlers
+     InterpreterOps::FillFallbackIndexPointers(Ptrs.FallbackHandlerPointers, &ABIPointers[0]);
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+index 4c2a453168b4adf68a0824a71fbe6539f6c8a40a..bb362cd1675c7c3cde8ff76ea835ae3768bbb862 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+@@ -97,6 +97,7 @@ private:
+ #ifdef _WIN32
+   uint64_t SuspendTrapHandlerAddress {};
+ #endif
++  uint64_t UnalignedAtomicTrampolineAddress {};
+ 
+   uint64_t PauseReturnInstruction {};
+   std::array<uint64_t, FallbackABI::FABI_UNKNOWN> ABIPointers {};
+diff --git a/FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp b/FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp
+index b3c9950143827810340608e210edb2d245cb76f6..1b1d01875076a5354d810e72c7b303f08aa244a5 100644
+--- a/FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/AtomicOps.cpp
+@@ -10,6 +10,45 @@ $end_info$
+ #include "Interface/Core/JIT/JITClass.h"
+ 
+ namespace FEXCore::CPU {
++namespace {
++template<typename EmitFn>
++void EmitLSEAtomicGuarded(Arm64JITCore* JIT, ARMEmitter::Register MemSrc, uint32_t AlignBytes, EmitFn&& EmitLSE) {
++  if (AlignBytes <= 1) {
++    EmitLSE();
++    return;
++  }
++  LOGMAN_THROW_A_FMT(MemSrc != TMP1, "MemSrc must not alias TMP1");
++  ARMEmitter::ForwardLabel Aligned;
++  ARMEmitter::ForwardLabel Done;
++  if (AlignBytes == 2) {
++    (void)JIT->tbz(MemSrc, 0, &Aligned);
++  } else {
++    const uint32_t Bits = AlignBytes == 4 ? 2 : (AlignBytes == 8 ? 3 : 4);
++    JIT->ubfx(ARMEmitter::Size::i64Bit, TMP1, MemSrc, 0, Bits);
++    (void)JIT->cbz(ARMEmitter::Size::i64Bit, TMP1, &Aligned);
++  }
++  // Probe both endpoints in JIT code so unmapped addresses fault with exact guest RIP.
++  JIT->ldrb(TMP1.W(), MemSrc, 0);
++  JIT->ldrb(TMP1.W(), MemSrc, AlignBytes - 1);
++  JIT->ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.UnalignedAtomicTrampoline));
++  JIT->blr(TMP1);
++  (void)JIT->b(&Done);
++  (void)JIT->Bind(&Aligned);
++  EmitLSE();
++  (void)JIT->Bind(&Done);
++}
++
++constexpr uint32_t SubRegSizeBytes(ARMEmitter::SubRegSize Size) {
++  switch (Size) {
++  case ARMEmitter::SubRegSize::i8Bit: return 1;
++  case ARMEmitter::SubRegSize::i16Bit: return 2;
++  case ARMEmitter::SubRegSize::i32Bit: return 4;
++  case ARMEmitter::SubRegSize::i64Bit: return 8;
++  default: return 1;
++  }
++}
++} // namespace
++
+ DEF_OP(CASPair) {
+   auto Op = IROp->C<IR::IROp_CASPair>();
+   LOGMAN_THROW_A_FMT(IROp->ElementSize == IR::OpSize::i32Bit || IROp->ElementSize == IR::OpSize::i64Bit, "Wrong element size");
+@@ -45,7 +84,12 @@ DEF_OP(CASPair) {
+     // ISA limitations. But by making them 64-bit, Firestorm can rename.
+     mov(ARMEmitter::Size::i64Bit, CaspalDst0, Expected0);
+     mov(ARMEmitter::Size::i64Bit, CaspalDst1, Expected1);
+-    caspal(EmitSize, CaspalDst0, CaspalDst1, Desired0, Desired1, MemSrc);
++    if (Desired0 != TMP1 && Desired1 != TMP1 && CaspalDst0 != TMP1 && CaspalDst1 != TMP1) {
++      const uint32_t PairBytes = EmitSize == ARMEmitter::Size::i64Bit ? 16 : 8;
++      EmitLSEAtomicGuarded(this, MemSrc, PairBytes, [&] { caspal(EmitSize, CaspalDst0, CaspalDst1, Desired0, Desired1, MemSrc); });
++    } else {
++      caspal(EmitSize, CaspalDst0, CaspalDst1, Desired0, Desired1, MemSrc);
++    }
+ 
+     if (CaspalDst0 != Dst0) {
+       mov(ARMEmitter::Size::i64Bit, Dst0, CaspalDst0);
+@@ -104,10 +148,10 @@ DEF_OP(CAS) {
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+     if (Expected == Dst && Dst != MemSrc && Dst != Desired) {
+-      casal(SubEmitSize, Dst, Desired, MemSrc);
++      EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { casal(SubEmitSize, Dst, Desired, MemSrc); });
+     } else {
+       mov(EmitSize, TMP2, Expected);
+-      casal(SubEmitSize, TMP2, Desired, MemSrc);
++      EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { casal(SubEmitSize, TMP2, Desired, MemSrc); });
+       mov(EmitSize, Dst, TMP2.R());
+     }
+   } else {
+@@ -156,7 +200,7 @@ DEF_OP(AtomicSwap) {
+                                                           ARMEmitter::SubRegSize::i8Bit;
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+-    ldswpal(SubEmitSize, Src, GetReg(Node), MemSrc);
++    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldswpal(SubEmitSize, Src, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -176,7 +220,7 @@ DEF_OP(AtomicFetchAdd) {
+   auto Src = GetReg(Op->Value);
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+-    ldaddal(SubEmitSize, Src, GetReg(Node), MemSrc);
++    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldaddal(SubEmitSize, Src, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -198,7 +242,7 @@ DEF_OP(AtomicFetchSub) {
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+     neg(EmitSize, TMP2, Src);
+-    ldaddal(SubEmitSize, TMP2, GetReg(Node), MemSrc);
++    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldaddal(SubEmitSize, TMP2, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -220,7 +264,7 @@ DEF_OP(AtomicFetchAnd) {
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+     mvn(EmitSize, TMP2, Src);
+-    ldclral(SubEmitSize, TMP2, GetReg(Node), MemSrc);
++    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldclral(SubEmitSize, TMP2, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -241,7 +285,7 @@ DEF_OP(AtomicFetchCLR) {
+   auto Src = GetReg(Op->Value);
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+-    ldclral(SubEmitSize, Src, GetReg(Node), MemSrc);
++    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldclral(SubEmitSize, Src, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -262,7 +306,7 @@ DEF_OP(AtomicFetchOr) {
+   auto Src = GetReg(Op->Value);
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+-    ldsetal(SubEmitSize, Src, GetReg(Node), MemSrc);
++    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldsetal(SubEmitSize, Src, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -283,7 +327,7 @@ DEF_OP(AtomicFetchXor) {
+   auto Src = GetReg(Op->Value);
+ 
+   if (CTX->HostFeatures.SupportsAtomics) {
+-    ldeoral(SubEmitSize, Src, GetReg(Node), MemSrc);
++    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { ldeoral(SubEmitSize, Src, GetReg(Node), MemSrc); });
+   } else {
+     ARMEmitter::BackwardLabel LoopTop;
+     (void)Bind(&LoopTop);
+@@ -309,7 +353,7 @@ DEF_OP(AtomicFetchNeg) {
+     (void)Bind(&LoopTop);
+     mov(EmitSize, TMP4, TMP2);
+     neg(EmitSize, TMP3, TMP2);
+-    casal(SubEmitSize, TMP2, TMP3, MemSrc);
++    EmitLSEAtomicGuarded(this, MemSrc, SubRegSizeBytes(SubEmitSize), [&] { casal(SubEmitSize, TMP2, TMP3, MemSrc); });
+     sub(EmitSize, TMP3, TMP2, TMP4);
+     (void)cbnz(EmitSize, TMP3, &LoopTop);
+     mov(EmitSize, GetReg(Node), TMP2.R());
+@@ -347,7 +391,7 @@ DEF_OP(AtomicFetchCmpCondAdd) {
+   cmp(RegSize, TMP2, Threshold);
+   csel(RegSize, TMP4, Addend, ARMEmitter::Reg::zr, cc);
+   add(RegSize, TMP4, TMP2, TMP4);
+-  casal(MemSize, TMP3, TMP4, Addr);
++  EmitLSEAtomicGuarded(this, Addr, SubRegSizeBytes(MemSize), [&] { casal(MemSize, TMP3, TMP4, Addr); });
+ 
+   cmp(RegSize, TMP2, TMP3);
+   mov(RegSize, TMP2, TMP3);
+@@ -382,7 +426,7 @@ DEF_OP(AtomicFetchParityCondAdd) {
+   tst(ARMEmitter::Size::i32Bit, TMP4, 0b1);
+   csel(RegSize, TMP4, Addend, ARMEmitter::Reg::zr, cc);
+   add(RegSize, TMP4, TMP2, TMP4);
+-  casal(MemSize, TMP3, TMP4, Addr);
++  EmitLSEAtomicGuarded(this, Addr, SubRegSizeBytes(MemSize), [&] { casal(MemSize, TMP3, TMP4, Addr); });
+ 
+   cmp(RegSize, TMP2, TMP3);
+   mov(RegSize, TMP2, TMP3);
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 0bd935012c5a72706779a2cc5975907e513e204e..15a25614a5f7a04dece793ee1f880b2defdd9380 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -25,6 +25,7 @@ $end_info$
+ #include <FEXCore/Core/X86Enums.h>
+ #include <FEXCore/Debug/InternalThreadState.h>
+ #include <FEXCore/Utils/Allocator.h>
++#include <FEXCore/Utils/ArchHelpers/Arm64.h>
+ #include <FEXCore/Utils/CompilerDefs.h>
+ #include <FEXCore/Utils/EnumUtils.h>
+ #include <FEXCore/Utils/LogManager.h>
+@@ -722,6 +723,7 @@ Arm64JITCore::Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::In
+ 
+     Ptrs.ThreadRemoveCodeEntryFromJIT = reinterpret_cast<uintptr_t>(&Context::ContextImpl::ThreadRemoveCodeEntryFromJit);
+     Ptrs.MonoBackpatcherWrite = reinterpret_cast<uint64_t>(&Context::ContextImpl::MonoBackpatcherWrite);
++    Ptrs.HandleUnalignedAtomicHelper = reinterpret_cast<uint64_t>(&FEXCore::ArchHelpers::Arm64::HandleUnalignedAtomicInstruction);
+     Ptrs.CPUIDObj = reinterpret_cast<uint64_t>(&CTX->CPUID);
+ 
+     {
+diff --git a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+index 6170d10d0880ce26a8428764a800d2882362014a..7723cc58aeba15fc333fbbc796b999e118c2e1eb 100644
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -2211,5 +2211,24 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
+   return std::nullopt;
+ }
+ 
++bool HandleUnalignedAtomicInstruction(FEXCore::Core::CpuStateFrame* Frame, uint64_t* GPRs, uint32_t Instr) {
++#ifdef ARCHITECTURE_arm64
++  auto CTX = static_cast<Context::ContextImpl*>(Frame->Thread->CTX);
++  uint32_t* StrictSplitLockMutex {CTX->Config.StrictInProcessSplitLocks ? &CTX->StrictSplitLockMutex : nullptr};
++
++  if ((Instr & ArchHelpers::Arm64::CASPAL_MASK) == ArchHelpers::Arm64::CASPAL_INST) {
++    return ArchHelpers::Arm64::HandleCASPAL(Instr, GPRs, StrictSplitLockMutex);
++  }
++  if ((Instr & ArchHelpers::Arm64::CASAL_MASK) == ArchHelpers::Arm64::CASAL_INST) {
++    return ArchHelpers::Arm64::HandleCASAL(GPRs, Instr, StrictSplitLockMutex);
++  }
++  if ((Instr & LDAXR_MASK) != LDAR_INST && (Instr & LDAXR_MASK) != LDAPR_INST && (Instr & LDAXR_MASK) != STLR_INST &&
++      (Instr & ArchHelpers::Arm64::ATOMIC_MEM_MASK) == ArchHelpers::Arm64::ATOMIC_MEM_INST) {
++    return ArchHelpers::Arm64::HandleAtomicMemOp(Instr, GPRs, StrictSplitLockMutex);
++  }
++  LogMan::Msg::EFmt("Unhandled inline unaligned atomic: Instruction: 0x{:08x}", Instr);
++#endif
++  return false;
++}
+ 
+ } // namespace FEXCore::ArchHelpers::Arm64
+diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
+index accf05dc1ff15f8840eb30f053d1e0995113c9fe..49d669ece7db3654b49b5bcbd0805635ffc9b10d 100644
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -467,6 +467,9 @@ struct JITPointers {
+   // RestoreRIPFromHostPC returns Frame->State.rip = RipReg with post-RET RSP intact).
+   uint64_t SuspendTrapHandler {};
+ #endif
++  // User-space trampoline and C++ helper for unaligned ARM64 LSE atomics (avoids SIGBUS kernel traps).
++  uint64_t UnalignedAtomicTrampoline {};
++  uint64_t HandleUnalignedAtomicHelper {};
+ };
+ 
+ // Each guest JIT frame has one of these
+diff --git a/FEXCore/include/FEXCore/Utils/ArchHelpers/Arm64.h b/FEXCore/include/FEXCore/Utils/ArchHelpers/Arm64.h
+index 93141425a81a15e0ba5736ed7f3fd1680a2a24cc..5c737f5143618d4782ef4e7b43f297ebfbf0c067 100644
+--- a/FEXCore/include/FEXCore/Utils/ArchHelpers/Arm64.h
++++ b/FEXCore/include/FEXCore/Utils/ArchHelpers/Arm64.h
+@@ -7,6 +7,7 @@
+ #include <optional>
+ 
+ namespace FEXCore::Core {
++struct CpuStateFrame;
+ struct InternalThreadState;
+ }
+ 
+@@ -34,4 +35,11 @@ enum class UnalignedHandlerType {
+ [[nodiscard]]
+ FEX_DEFAULT_VISIBILITY std::optional<int32_t> HandleUnalignedAccess(
+   FEXCore::Core::InternalThreadState* Thread, UnalignedHandlerType HandleType, uintptr_t ProgramCounter, uint64_t* GPRs, bool IsJIT = true);
++
++/**
++ * @brief User-space fast-path helper for unaligned ARM64 LSE atomic instructions (CASAL/CASPAL/LD*AL/SWPAL).
++ * Invoked from the JIT dispatcher trampoline without raising a kernel alignment fault.
++ */
++FEX_DEFAULT_VISIBILITY bool HandleUnalignedAtomicInstruction(
++  FEXCore::Core::CpuStateFrame* Frame, uint64_t* GPRs, uint32_t Instr);
+ } // namespace FEXCore::ArchHelpers::Arm64

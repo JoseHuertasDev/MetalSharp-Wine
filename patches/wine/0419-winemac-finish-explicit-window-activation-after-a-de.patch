@@ -1,0 +1,129 @@
+From c514ef1262e4ba4c644da6fb2e01d758a09564ed Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 30 Dec 2026 00:29:25 -0300
+Subject: [PATCH] winemac: finish explicit window activation after a desktop
+ transition
+
+
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index a288e8680fc2136fe3bad3ac02e32a82b2501cbd..eda4600b667473d67038fbd5db53b259c472747a 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -105,6 +105,8 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
+     BOOL beenActive;
+     BOOL accessoryAppNapDisabled;
+     NSInteger pendingActivationWindowNumber;
++    NSInteger spaceActivationWindowNumber;
++    NSTimeInterval spaceActivationTime;
+     BOOL quitReplyPending;
+     NSUInteger quitReplyGeneration;
+ 
+@@ -122,6 +124,7 @@ + (WineApplicationController*) sharedController;
+ 
+     - (void) transformProcessToForeground:(BOOL)activateIfTransformed;
+     - (void) tryToActivateIgnoringOtherApps:(BOOL)ignore;
++    - (void) noteUserActivationForWindow:(WineWindow*)window;
+ 
+     - (BOOL) registerEventQueue:(WineEventQueue*)queue;
+     - (void) unregisterEventQueue:(WineEventQueue*)queue;
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index ceb78f250fb5216c9842ef58b7d5c3af229bd291..38b469275d693c534547350554900aa335a2717e 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -1214,11 +1214,58 @@ - (void) updateFullscreenWindows
+         }
+     }
+ 
++    /* AppKit can activate an accessory window at the start of a Space
++       transition, then restore the previous front app on the destination
++       desktop. Remember the explicit Dock or tray request for that transition. */
++    - (void) noteUserActivationForWindow:(WineWindow*)window
++    {
++        if (!is_host_dock_managed() || window.fullscreen ||
++            ([window styleMask] & NSWindowStyleMaskFullScreen) ||
++            window.preventsAppActivation || window.noForeground || window.disabled) return;
++
++        spaceActivationWindowNumber = window.windowNumber;
++        spaceActivationTime = [NSProcessInfo processInfo].systemUptime;
++    }
++
++    - (void) finishSpaceActivation
++    {
++        NSInteger number = spaceActivationWindowNumber;
++        NSTimeInterval requested = spaceActivationTime;
++        if (number <= 0) return;
++
++        /* The old app can be restored after the workspace notification. Let
++           AppKit finish dispatching that activation before ordering once. */
++        dispatch_async(dispatch_get_main_queue(), ^{
++            if (number != spaceActivationWindowNumber || requested != spaceActivationTime) return;
++
++            NSTimeInterval elapsed = [NSProcessInfo processInfo].systemUptime - requested;
++            if (elapsed > 1.5 || [NSApp isHidden] ||
++                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventLeftMouseDown) < elapsed ||
++                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventRightMouseDown) < elapsed ||
++                CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventKeyDown) < elapsed)
++            {
++                spaceActivationWindowNumber = 0;
++                return;
++            }
++
++            WineWindow *window = (WineWindow *)[NSApp windowWithWindowNumber:number];
++            if (![window isKindOfClass:[WineWindow class]] || ![window isOnActiveSpace] ||
++                ![window isVisible] || [window isMiniaturized] || ![window presentsVisibleContent] ||
++                window.noForeground || window.disabled || window.preventsAppActivation) return;
++            if ([NSApp isActive] && [window isKeyWindow]) return;
++
++            spaceActivationWindowNumber = 0;
++            [window orderFrontRegardless];
++            [window makeFocused:YES];
++        });
++    }
++
+     - (void) activeSpaceDidChange
+     {
+         TRACE("\n");
+         [self updateFullscreenWindows];
+         [self adjustWindowLevels];
++        [self finishSpaceActivation];
+     }
+ 
+     - (void) sendDisplaysChanged:(BOOL)activating
+@@ -2882,7 +2929,8 @@ - (void) wineHostAppDidActivate:(NSNotification *)note
+         if ([NSApp isHidden]) [NSApp unhide:nil];
+         if ([root isMiniaturized]) [root deminiaturize:self];
+         if ([front isMiniaturized]) [front deminiaturize:self];
+-        pendingActivationWindowNumber = [front windowNumber];
++        if (targets) [self noteUserActivationForWindow:front];
++        pendingActivationWindowNumber = [NSApp isActive] ? 0 : [front windowNumber];
+         [self tryToActivateIgnoringOtherApps:YES];
+ 
+         [front orderBelow:nil orAbove:nil activate:YES];
+@@ -3208,6 +3256,7 @@ - (void)applicationDidResignActive:(NSNotification *)notification
+         [self releaseMouseCapture];
+ 
+         macdrv_gcmouse_update_target(false);
++        [self finishSpaceActivation];
+     }
+ 
+     - (void) applicationDidUnhide:(NSNotification*)aNotification
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 4a5541def7820d291001651b3b12bdf406b3f592..502935bab4f7e1f941bbf68a9d937b104dd8a4fb 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -3527,6 +3527,7 @@ void macdrv_order_cocoa_window(WineWindow *window, WineWindow *prev,
+         [window orderBelow:prev
+                    orAbove:next
+                   activate:activate];
++        if (activate) [[WineApplicationController sharedController] noteUserActivationForWindow:window];
+     });
+     [window.queue discardEventsMatchingMask:event_mask_for_type(WINDOW_BROUGHT_FORWARD)
+                                   forWindow:window];
+@@ -3747,6 +3748,7 @@ void macdrv_set_window_mask(WineWindow *window, CGRect rect)
+ void macdrv_give_cocoa_window_focus(WineWindow *window, bool activate)
+ {
+     OnMainThread(^{
++        if (activate) [[WineApplicationController sharedController] noteUserActivationForWindow:window];
+         [window makeFocused:activate];
+     });
+ }

@@ -1,0 +1,29 @@
+From 8b6efded25868522e09bc0f0132430f24cd8dd14 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Wed, 30 Dec 2026 01:10:32 -0300
+Subject: [PATCH] xinput: make the Sony mapping available without application
+ overrides
+
+
+diff --git a/dlls/xinput1_3/main.c b/dlls/xinput1_3/main.c
+index bf988ae19cbe27fd14b1dce1f1149a5c5b79e590..74ac556825f22181098ea9f7d8e19cad56ff4328 100644
+--- a/dlls/xinput1_3/main.c
++++ b/dlls/xinput1_3/main.c
+@@ -542,17 +542,8 @@ static BOOL find_opened_device(const WCHAR *device_path, int *slot)
+ /* try opening a new controller device from the given path, xinput_cs must be held */
+ static BOOL try_add_device(const WCHAR *device_path)
+ {
+-    const WCHAR *end;
+-    WCHAR native[2];
+     int i;
+ 
+-    /* Native Sony titles read the physical HID reports directly. This is
+-     * per process: another game can use XInput in the same wineserver. */
+-    if ((end = wcschr(device_path + 8, '#')) && end - device_path >= 19 &&
+-        !wcsnicmp(end - 11, L"&SONY&XI_00", 11) &&
+-        GetEnvironmentVariableW(L"BLACKWINE_NATIVE_SONY", native, ARRAY_SIZE(native)) == 1 && native[0] == '1')
+-        return TRUE;
+-
+     if (find_opened_device(device_path, &i)) return TRUE; /* already opened */
+     if (i == XUSER_MAX_COUNT) return FALSE; /* no more slots */
+     return open_device_at_index(device_path, i);

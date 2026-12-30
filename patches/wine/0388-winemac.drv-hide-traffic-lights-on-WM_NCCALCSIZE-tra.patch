@@ -1,0 +1,160 @@
+From ec6a99c1b76c025372f6321f9eafa5351c6f442a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jos=C3=A9=20Luis=20Huertas?= <jhuertas@ingsw.com>
+Date: Thu, 17 Dec 2026 12:45:18 -0300
+Subject: [PATCH] winemac.drv: hide traffic lights on WM_NCCALCSIZE
+ transparent-titlebar windows
+
+
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 91a22eb44377554914c82b2d7ccfea4c3ba39e9e..f0546ffa7e52175e8a3eeb2bdd01fbad2bda50ec 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -2128,7 +2128,7 @@ - (void) handleMouseButton:(NSEvent*)theEvent
+                  windowButton++)
+             {
+                 NSButton* button = [window standardWindowButton:windowButton];
+-                if (button)
++                if (button && ![button isHidden])
+                 {
+                     NSPoint point = [button convertPoint:[theEvent locationInWindow] fromView:nil];
+                     if ([button mouse:point inRect:[button bounds]])
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index 03a8723954eaf55d0232aa136fe308b775dee80b..f0abb35e403d4ff9c69be47e0db9fddea17f5b08 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -78,6 +78,7 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+     BOOL ignore_windowDeminiaturize;
+     BOOL ignore_windowResize;
+     BOOL fakingClose;
++    BOOL transparentTitlebar;
+ 
+     CAShapeLayer* contentViewMaskLayer;
+ }
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 0207fca1faf52cdd4e75038cf06ea53548365ce4..3b571a74efe53510dbade8d06943ae9462f1a232 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -972,8 +972,6 @@ + (WineWindow*) createWindowWithFeatures:(const struct macdrv_window_features*)w
+         [window setHidesOnDeactivate:NO];
+         [window setReleasedWhenClosed:NO];
+ 
+-        [window setTitlebarAppearsTransparent:wf->transparent_titlebar];
+-        [window setTitleVisibility:(wf->transparent_titlebar ? NSWindowTitleHidden : NSWindowTitleVisible)];
+         [window disableCursorRects];
+         [window setShowsResizeIndicator:NO];
+         [window setHasShadow:wf->shadow];
+@@ -986,6 +984,8 @@ + (WineWindow*) createWindowWithFeatures:(const struct macdrv_window_features*)w
+         window->savedContentMinSize = NSZeroSize;
+         window->savedContentMaxSize = NSMakeSize(FLT_MAX, FLT_MAX);
+         window->resizable = wf->resizable;
++        window->transparentTitlebar = wf->transparent_titlebar;
++        [window updateTransparentTitlebarAppearance];
+ 
+         [window registerForDraggedTypes:@[@"public.data" /* UTTypeData */, @"public.content" /* UTTypeContent */]];
+ 
+@@ -1055,6 +1055,29 @@ - (BOOL) allowsMovingWithMaximized:(BOOL)inMaximized
+             return YES;
+     }
+ 
++    - (void) updateTransparentTitlebarAppearance
++    {
++        static const NSWindowButton buttons[] = {
++            NSWindowCloseButton,
++            NSWindowMiniaturizeButton,
++            NSWindowZoomButton,
++        };
++        BOOL inFullScreen = ([self styleMask] & NSWindowStyleMaskFullScreen) != 0;
++        BOOL hideButtons = transparentTitlebar && !inFullScreen;
++
++        [self setTitlebarAppearsTransparent:transparentTitlebar];
++        [self setTitleVisibility:(transparentTitlebar ? NSWindowTitleHidden : NSWindowTitleVisible)];
++        if ([self respondsToSelector:@selector(setTitlebarSeparatorStyle:)])
++            [self setTitlebarSeparatorStyle:(transparentTitlebar ? NSTitlebarSeparatorStyleNone : NSTitlebarSeparatorStyleAutomatic)];
++
++        for (int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
++        {
++            NSButton* button = [self standardWindowButton:buttons[i]];
++            if (button)
++                [button setHidden:hideButtons];
++        }
++    }
++
+     - (void) adjustFeaturesForState
+     {
+         NSUInteger style = [self styleMask];
+@@ -1082,6 +1105,8 @@ - (void) adjustFeaturesForState
+ 
+         if (allow_immovable_windows || cursor_clipping_locks_windows)
+             [self setMovable:[self allowsMovingWithMaximized:maximized]];
++
++        [self updateTransparentTitlebarAppearance];
+     }
+ 
+     - (void) adjustFullScreenBehavior:(NSWindowCollectionBehavior)behavior
+@@ -1116,7 +1141,6 @@ - (BOOL) isPointInStandardWindowButton:(NSPoint)screenPoint
+             NSWindowCloseButton,
+             NSWindowMiniaturizeButton,
+             NSWindowZoomButton,
+-            NSWindowFullScreenButton,
+         };
+         NSPoint winPt = [self convertRectFromScreen:NSMakeRect(screenPoint.x, screenPoint.y, 0, 0)].origin;
+         for (int i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
+@@ -1179,8 +1203,7 @@ - (void) setWindowFeatures:(const struct macdrv_window_features*)wf
+         }
+ 
+         resizable = wf->resizable;
+-        [self setTitlebarAppearsTransparent:wf->transparent_titlebar];
+-        [self setTitleVisibility:(wf->transparent_titlebar ? NSWindowTitleHidden : NSWindowTitleVisible)];
++        transparentTitlebar = wf->transparent_titlebar;
+         [self adjustFeaturesForState];
+         [self setHasShadow:wf->shadow];
+     }
+@@ -2501,7 +2524,8 @@ - (void) sendEvent:(NSEvent*)event
+                     for (i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
+                     {
+                         NSButton* button = [self standardWindowButton:buttons[i]];
+-                        if ([button hitTest:[button.superview convertPoint:event.locationInWindow fromView:nil]])
++                        if (button && ![button isHidden] &&
++                            [button hitTest:[button.superview convertPoint:event.locationInWindow fromView:nil]])
+                         {
+                             hitButton = YES;
+                             break;
+@@ -2897,6 +2921,7 @@ - (void) windowDidEnterFullScreen:(NSNotification*)notification
+         enteringFullScreen = FALSE;
+         enteredFullScreenTime = [[NSProcessInfo processInfo] systemUptime];
+         macdrv_cocoa_fullscreen_transition(self, YES, YES, NO);
++        [self updateTransparentTitlebarAppearance];
+         /* Native activation can reset clipping without changing Win32 geometry. */
+         if (macdrv_cocoa_fullscreen_managed(self))
+             [self postWindowFrameChanged:self.frame fullscreen:TRUE resizing:FALSE skipSizeMove:TRUE];
+@@ -2912,6 +2937,7 @@ - (void) windowDidExitFullScreen:(NSNotification*)notification
+         [self setFrameAndWineFrame:nonFullscreenFrame];
+         [self windowDidResize:nil];
+         macdrv_cocoa_fullscreen_transition(self, NO, YES, NO);
++        [self updateTransparentTitlebarAppearance];
+         if (pendingOrderOut)
+             [self doOrderOut];
+     }
+@@ -2933,6 +2959,7 @@ - (void) windowDidFailToExitFullScreen:(NSWindow*)window
+ 
+         exitingFullScreen = FALSE;
+         macdrv_cocoa_fullscreen_transition(self, NO, YES, YES);
++        [self updateTransparentTitlebarAppearance];
+         [self windowDidResize:nil];
+         if (pendingOrderOut)
+             [self doOrderOut];
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 3bb9fa133f593afca86d14a2f9520fb1c21cfb26..c7e6705246dd239a094dbc272e5b698c933e32da 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -139,8 +139,8 @@ static struct macdrv_window_features get_cocoa_window_features(struct macdrv_win
+     {
+         /* Apps using WM_NCCALCSIZE for custom titlebars keep WS_CAPTION + system window
+          * controls while collapsing the Win32 non-client frame; give them a transparent
+-         * Cocoa titlebar (FullSizeContentView) so close/minimize/zoom and resize work
+-         * natively without shifting the client area or breaking borderless fullscreen games. */
++         * Cocoa titlebar (FullSizeContentView) with hidden traffic lights so native shadow,
++         * resize, and fullscreen work without overlapping or duplicating the app's custom buttons. */
+         if (!IsRectEmpty(&data->rects.window) && !data->shaped && !data->fullscreen &&
+             (style & WS_CAPTION) == WS_CAPTION &&
+             (style & (WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) &&
