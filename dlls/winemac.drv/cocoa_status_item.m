@@ -161,7 +161,9 @@
         if (typeMask & (NSEventMaskRightMouseDown | NSEventMaskRightMouseUp)) button = 1;
         else if (typeMask & (NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp)) button = 0;
 
-        if (down) [self activateForStatusItemClick];
+        /* A managed left click reopens the host instead. Activating Explorer
+           too can give its first tooltip focus after the launcher is up. */
+        if (down && button != 0) [self activateForStatusItemClick];
         [self postButton:button down:down count:nsevent.clickCount
                    point:cgpoint_win_from_mac_screen(point) restore:NO];
     }
@@ -353,6 +355,13 @@ WineStatusItem *macdrv_create_status_item(WineEventQueue *queue, int owner_pid)
     });
 
     return statusItem;
+}
+
+void macdrv_activate_status_item(WineStatusItem *item)
+{
+    OnMainThread(^{
+        [item activateForStatusItemClick];
+    });
 }
 
 void macdrv_handle_launcher_click(WineStatusItem *item, int host_pid, bool menu)

@@ -388,6 +388,11 @@ void macdrv_status_item_mouse_button(const macdrv_event *event)
                     macdrv_handle_launcher_click(icon->status_item, host_pid, msg == WM_RBUTTONUP);
                 return;
             }
+            else if (event->status_item_mouse_button.down && !event->status_item_mouse_button.button)
+            {
+                /* The owner needs the usual Windows focus handoff. */
+                macdrv_activate_status_item(icon->status_item);
+            }
 
             if (!notify_owner(icon, msg, event->status_item_mouse_button.x, event->status_item_mouse_button.y))
                 return;
