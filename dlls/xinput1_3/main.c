@@ -542,16 +542,7 @@ static BOOL find_opened_device(const WCHAR *device_path, int *slot)
 /* try opening a new controller device from the given path, xinput_cs must be held */
 static BOOL try_add_device(const WCHAR *device_path)
 {
-    const WCHAR *end;
-    WCHAR native[2];
     int i;
-
-    /* Native Sony titles read the physical HID reports directly. This is
-     * per process: another game can use XInput in the same wineserver. */
-    if ((end = wcschr(device_path + 8, '#')) && end - device_path >= 19 &&
-        !wcsnicmp(end - 11, L"&SONY&XI_00", 11) &&
-        GetEnvironmentVariableW(L"BLACKWINE_NATIVE_SONY", native, ARRAY_SIZE(native)) == 1 && native[0] == '1')
-        return TRUE;
 
     if (find_opened_device(device_path, &i)) return TRUE; /* already opened */
     if (i == XUSER_MAX_COUNT) return FALSE; /* no more slots */
