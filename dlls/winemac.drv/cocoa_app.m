@@ -2820,8 +2820,8 @@ static void fkeys_apply(void)
     - (void) wineHostAppDidActivate:(NSNotification *)note
     {
         NSRunningApplication *hostApp;
-        WineWindow *targetWindow = nil;
-        WineWindow *front;
+        WineWindow *front = nil, *root;
+        NSWindowCollectionBehavior behavior;
 
         if (!is_no_dock_accessory_process()) return;
 
@@ -2838,47 +2838,60 @@ static void fkeys_apply(void)
         hostApp = [self matchingOtherWineAppForUserInfo:note.userInfo];
         if (!hostApp) return;
 
-        for (WineWindow *w in [NSApp windows])
+        /* A Dock click may come from a different desktop. Use the window server's
+           front-to-back order across Spaces before considering minimized windows.
+           NSApp.windows is unordered and includes invisible Wine helper panels. */
+        for (NSNumber *number in [NSWindow windowNumbersWithOptions:NSWindowNumberListAllSpaces])
         {
-            if ([w isKindOfClass:[WineWindow class]] &&
-                ([w wouldBeVisible] || [w isMiniaturized]) &&
-                [w alphaValue] > 0.0 &&
-                NSWidth(w.frame) > 1.0 && NSHeight(w.frame) > 1.0 &&
-                [w presentsVisibleContent])
+            WineWindow *w = (WineWindow *)[NSApp windowWithWindowNumber:[number integerValue]];
+            if (![w isKindOfClass:[WineWindow class]] || ![w presentsVisibleContent] ||
+                [w alphaValue] <= 0 || NSWidth(w.frame) <= 1 || NSHeight(w.frame) <= 1)
+                continue;
+            if (!front) front = w;
+            if (!w.preventsAppActivation && !w.noForeground && !w.disabled)
             {
-                targetWindow = w;
+                front = w;
                 break;
             }
         }
-        if (!targetWindow) return;
+        if (!front)
+        {
+            for (WineWindow *w in [NSApp windows])
+            {
+                if ([w isKindOfClass:[WineWindow class]] &&
+                    ([w wouldBeVisible] || [w isMiniaturized]) &&
+                    [w alphaValue] > 0 && NSWidth(w.frame) > 1 && NSHeight(w.frame) > 1 &&
+                    [w presentsVisibleContent])
+                {
+                    front = w;
+                    break;
+                }
+            }
+        }
+        if (!front) return;
 
-        if ([NSApp isHidden])
-            [NSApp unhide:nil];
-        if ([targetWindow isMiniaturized])
-            [targetWindow deminiaturize:self];
-        else
-            [self unminimizeWindowIfNoneVisible];
+        /* Move only the requested window family. Native fullscreen owns its
+           Space and must keep the normal AppKit switch-to-Space behavior. */
+        root = [front ancestorWineWindow];
+        behavior = [root collectionBehavior];
+        if (targets && ![root isOnActiveSpace] && !root.fullscreen &&
+            !([root styleMask] & NSWindowStyleMaskFullScreen) &&
+            !(behavior & NSWindowCollectionBehaviorCanJoinAllSpaces))
+            [root setCollectionBehavior:behavior | NSWindowCollectionBehaviorMoveToActiveSpace];
 
-        front = [self frontWineWindow];
-        if (!front || ![front presentsVisibleContent] ||
-            [front alphaValue] <= 0.0 ||
-            NSWidth(front.frame) <= 1.0 || NSHeight(front.frame) <= 1.0)
-            front = targetWindow;
-
+        if ([NSApp isHidden]) [NSApp unhide:nil];
+        if ([root isMiniaturized]) [root deminiaturize:self];
+        if ([front isMiniaturized]) [front deminiaturize:self];
         pendingActivationWindowNumber = [front windowNumber];
         [self tryToActivateIgnoringOtherApps:YES];
 
-        if ([front isVisible] || [front wouldBeVisible])
-        {
-            [front orderBelow:nil orAbove:nil activate:YES];
-            if (!front.preventsAppActivation)
-            {
-                [front orderFrontRegardless];
-                [front makeFocused:YES];
-            }
-        }
-        else
-            [self adjustWindowLevels:YES];
+        [front orderBelow:nil orAbove:nil activate:YES];
+        [front orderFrontRegardless];
+        if (!front.preventsAppActivation && !front.noForeground && !front.disabled)
+            [front makeFocused:YES];
+
+        if ([root collectionBehavior] != behavior)
+            [root setCollectionBehavior:behavior];
     }
 
     - (void) otherWineAppWillActivate:(NSNotification *)note
