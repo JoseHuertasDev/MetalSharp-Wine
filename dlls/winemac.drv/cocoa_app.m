@@ -2939,7 +2939,17 @@ static void fkeys_apply(void)
         if (explicitRequest && ![root isOnActiveSpace] && !root.fullscreen &&
             !([root styleMask] & NSWindowStyleMaskFullScreen) &&
             !(behavior & NSWindowCollectionBehaviorCanJoinAllSpaces))
+        {
+            /* A topmost splash does not cause a Space switch. AppKit only
+               moves an already visible floating window if it is ordered out
+               first. Leave the game, its parent and other windows in place. */
+            BOOL moveSplash = root == front && root.floating && [root isVisible] &&
+                              ![root isMiniaturized] && ![root parentWindow] &&
+                              !([root styleMask] & NSWindowStyleMaskTitled);
+            if (moveSplash) [root orderOut:nil];
             [root setCollectionBehavior:behavior | NSWindowCollectionBehaviorMoveToActiveSpace];
+            if (moveSplash) [root orderFrontRegardless];
+        }
 
         if ([NSApp isHidden]) [NSApp unhide:nil];
         if ([root isMiniaturized]) [root deminiaturize:self];
