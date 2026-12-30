@@ -20,6 +20,7 @@
 
 #import "config.h"
 #import "macdrv.h"
+#import "macdrv_res.h"
 
 #import <Cocoa/Cocoa.h>
 #import "cocoa_app.h"
@@ -34,6 +35,7 @@
     WineEventQueue* queue;
     NSTrackingArea* trackingArea;
     NSImage* image;
+    NSTimeInterval lastRestoreTime;
 }
 
 @property (retain, nonatomic) NSStatusItem* item;
@@ -47,7 +49,7 @@
 
 @synthesize item, queue, image;
 
-    - (id) initWithEventQueue:(WineEventQueue*)inQueue
+    - (id) initWithEventQueue:(WineEventQueue*)inQueue ownerPID:(int)pid
     {
         NSStatusBar* statusBar = [NSStatusBar systemStatusBar];
         CGFloat thickness = [statusBar thickness];
@@ -63,6 +65,11 @@
                 [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 
             queue = inQueue;
+            if (pid > 1)
+                [[NSDistributedNotificationCenter defaultCenter]
+                    addObserver:self selector:@selector(restoreLauncher:)
+                    name:WineRestoreTrayWindowNotification object:@(pid).stringValue
+                    suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
 
             trackingArea = [[NSTrackingArea alloc] initWithRect:[self bounds]
                                                         options:NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
@@ -102,6 +109,7 @@
         {
             NSStatusBar* statusBar = [NSStatusBar systemStatusBar];
             [statusBar removeStatusItem:item];
+            [[NSDistributedNotificationCenter defaultCenter] removeObserver:self];
             [item setView:nil];
 
             [queue discardEventsPassingTest:^BOOL (macdrv_event* event){
@@ -126,29 +134,76 @@
         }
     }
 
-    - (void) postMouseButtonEvent:(NSEvent*)nsevent;
+    - (void) postButton:(NSInteger)button down:(BOOL)down count:(NSInteger)count point:(CGPoint)point restore:(BOOL)restore
     {
-        macdrv_event* event;
+        macdrv_event* event = macdrv_create_event(STATUS_ITEM_MOUSE_BUTTON, nil);
+        event->status_item_mouse_button.item = self;
+        event->status_item_mouse_button.button = button;
+        event->status_item_mouse_button.down = down;
+        event->status_item_mouse_button.count = count;
+        event->status_item_mouse_button.restore = restore;
+        event->status_item_mouse_button.x = floor(point.x);
+        event->status_item_mouse_button.y = floor(point.y);
+        [queue postEvent:event];
+        macdrv_release_event(event);
+    }
+
+    - (void) postMouseButtonEvent:(NSEvent*)nsevent
+    {
         NSUInteger typeMask = NSEventMaskFromType([nsevent type]);
         CGPoint point = CGEventGetLocation([nsevent CGEvent]);
         BOOL down = (typeMask & (NSEventMaskLeftMouseDown |
                                  NSEventMaskRightMouseDown |
                                  NSEventMaskOtherMouseDown)) != 0;
+        if (down) [self activateForStatusItemClick];
+        [self postButton:nsevent.buttonNumber down:down count:nsevent.clickCount
+                   point:cgpoint_win_from_mac_screen(point) restore:NO];
+    }
 
-        if (down)
-            [self activateForStatusItemClick];
+    - (void) restoreLauncher:(id)sender
+    {
+        if (![NSThread isMainThread])
+        {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self restoreLauncher:sender]; });
+            return;
+        }
 
+        /* Dock activation and reopen can both arrive for a single click. */
+        NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+        if (!item || now - lastRestoreTime < [NSEvent doubleClickInterval]) return;
+        lastRestoreTime = now;
+        CGPoint point = [NSEvent mouseLocation];
+        point.y = NSMaxY([NSScreen screens].firstObject.frame) - point.y;
         point = cgpoint_win_from_mac_screen(point);
+        [self postButton:0 down:YES count:1 point:point restore:YES];
+        [self postButton:0 down:NO count:1 point:point restore:YES];
+    }
 
-        event = macdrv_create_event(STATUS_ITEM_MOUSE_BUTTON, nil);
-        event->status_item_mouse_button.item = self;
-        event->status_item_mouse_button.button = [nsevent buttonNumber];
-        event->status_item_mouse_button.down = down;
-        event->status_item_mouse_button.count = [nsevent clickCount];
-        event->status_item_mouse_button.x = floor(point.x);
-        event->status_item_mouse_button.y = floor(point.y);
-        [queue postEvent:event];
-        macdrv_release_event(event);
+    - (void) quitLauncher:(NSMenuItem*)sender
+    {
+        NSRunningApplication *host = sender.representedObject;
+        if (item && !host.terminated) [host terminate];
+    }
+
+    - (void) showLauncherMenu:(int)pid
+    {
+        NSRunningApplication *host = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!item || host.terminated || ![host.bundleIdentifier hasPrefix:@"io.blackwine.shortcut."]) return;
+
+        /* This launcher treats both buttons as Show. Give its managed session
+           a Quit command without replacing other programs' Windows menus. */
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+        NSString *name = host.localizedName;
+        NSDictionary *strings = (NSDictionary *)localized_strings;
+        NSMenuItem *show = [menu addItemWithTitle:strings[@(STRING_MENU_ITEM_BRING_ALL_TO_FRONT)] ?: name
+                                         action:@selector(restoreLauncher:) keyEquivalent:@""];
+        show.target = self;
+        [menu addItem:[NSMenuItem separatorItem]];
+        NSString *title = [NSString stringWithFormat:strings[@(STRING_MENU_ITEM_QUIT_APPNAME)] ?: @"Quit %@", name];
+        NSMenuItem *quit = [menu addItemWithTitle:title action:@selector(quitLauncher:) keyEquivalent:@""];
+        quit.target = self;
+        quit.representedObject = host;
+        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, 0) inView:self];
     }
 
 
@@ -255,16 +310,24 @@
  *
  * Creates a new status item in the status bar.
  */
-WineStatusItem *macdrv_create_status_item(WineEventQueue *queue)
+WineStatusItem *macdrv_create_status_item(WineEventQueue *queue, int owner_pid)
 {
     __block WineStatusItem* statusItem;
 
     OnMainThread(^{
-        statusItem = [[WineStatusItem alloc] initWithEventQueue:queue];
+        statusItem = [[WineStatusItem alloc] initWithEventQueue:queue ownerPID:owner_pid];
     });
 
     return statusItem;
 }
+
+void macdrv_show_status_item_menu(WineStatusItem *item, int host_pid)
+{
+    OnMainThreadAsync(^{
+        [item showLauncherMenu:host_pid];
+    });
+}
+
 
 /***********************************************************************
  *              macdrv_destroy_status_item

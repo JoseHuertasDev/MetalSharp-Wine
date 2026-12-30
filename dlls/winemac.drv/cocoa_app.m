@@ -2867,8 +2867,6 @@ static void fkeys_apply(void)
     - (void) wineHostAppDidActivate:(NSNotification *)note
     {
         NSRunningApplication *hostApp;
-        WineWindow *front = nil, *root;
-        NSWindowCollectionBehavior behavior;
 
         if (!is_no_dock_accessory_process()) return;
 
@@ -2884,6 +2882,23 @@ static void fkeys_apply(void)
 
         hostApp = [self matchingOtherWineAppForUserInfo:note.userInfo];
         if (!hostApp) return;
+
+        if (![self raiseWineWindowForUser:targets != nil] && targets.count == 1 &&
+            [@"1" isEqualToString:[NSProcessInfo processInfo].environment[@"BLACKWINE_LAUNCHER_TRAY"]])
+        {
+            /* The launcher closed its Win32 window to the tray. Ask its own
+               status item to restore it through the application's callback. */
+            [[NSDistributedNotificationCenter defaultCenter]
+                postNotificationName:WineRestoreTrayWindowNotification
+                              object:@([NSProcessInfo processInfo].processIdentifier).stringValue
+                            userInfo:nil deliverImmediately:YES];
+        }
+    }
+
+    - (BOOL) raiseWineWindowForUser:(BOOL)explicitRequest
+    {
+        WineWindow *front = nil, *root;
+        NSWindowCollectionBehavior behavior;
 
         /* A Dock click may come from a different desktop. Use the window server's
            front-to-back order across Spaces before considering minimized windows.
@@ -2915,13 +2930,13 @@ static void fkeys_apply(void)
                 }
             }
         }
-        if (!front) return;
+        if (!front) return NO;
 
         /* Move only the requested window family. Native fullscreen owns its
            Space and must keep the normal AppKit switch-to-Space behavior. */
         root = [front ancestorWineWindow];
         behavior = [root collectionBehavior];
-        if (targets && ![root isOnActiveSpace] && !root.fullscreen &&
+        if (explicitRequest && ![root isOnActiveSpace] && !root.fullscreen &&
             !([root styleMask] & NSWindowStyleMaskFullScreen) &&
             !(behavior & NSWindowCollectionBehaviorCanJoinAllSpaces))
             [root setCollectionBehavior:behavior | NSWindowCollectionBehaviorMoveToActiveSpace];
@@ -2929,7 +2944,7 @@ static void fkeys_apply(void)
         if ([NSApp isHidden]) [NSApp unhide:nil];
         if ([root isMiniaturized]) [root deminiaturize:self];
         if ([front isMiniaturized]) [front deminiaturize:self];
-        if (targets) [self noteUserActivationForWindow:front];
+        if (explicitRequest) [self noteUserActivationForWindow:front];
         pendingActivationWindowNumber = [NSApp isActive] ? 0 : [front windowNumber];
         [self tryToActivateIgnoringOtherApps:YES];
 
@@ -2940,6 +2955,7 @@ static void fkeys_apply(void)
 
         if ([root collectionBehavior] != behavior)
             [root setCollectionBehavior:behavior];
+        return YES;
     }
 
     - (void) otherWineAppWillActivate:(NSNotification *)note
@@ -3393,6 +3409,14 @@ static void PerformRequest(void *info)
     }
 }
 }
+
+void macdrv_raise_status_item_owner(void)
+{
+    OnMainThreadAsync(^{
+        [[WineApplicationController sharedController] raiseWineWindowForUser:YES];
+    });
+}
+
 
 /***********************************************************************
  *              OnMainThreadAsync

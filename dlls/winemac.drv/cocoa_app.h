@@ -40,6 +40,8 @@ extern NSRect macdrv_screen_safe_frame(NSScreen* screen);
 extern CGFloat macdrv_primary_notch_strip(void);
 
 
+#define WineRestoreTrayWindowNotification @"WineRestoreTrayWindowNotification"
+
 @class WineEventQueue;
 @class WineWindow;
 @protocol WineClipCursorHandler;

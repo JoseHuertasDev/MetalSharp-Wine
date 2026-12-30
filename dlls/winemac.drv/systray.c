@@ -80,6 +80,28 @@ static struct tray_icon *get_icon(HWND owner, UINT id)
 }
 
 
+/* Explorer owns the NSStatusItems for all apps in the prefix. Use the
+   window owner's actual macOS PID to route Dock restores to one icon. */
+static int status_item_owner_pid(HWND hwnd)
+{
+    OBJECT_ATTRIBUTES attr = { .Length = sizeof(attr) };
+    CLIENT_ID cid = {0};
+    HANDLE thread;
+    int pid = 0;
+
+    cid.UniqueThread = ULongToHandle(NtUserGetWindowThread(hwnd, NULL));
+    if (!cid.UniqueThread || NtOpenThread(&thread, THREAD_QUERY_LIMITED_INFORMATION, &attr, &cid)) return 0;
+    SERVER_START_REQ(get_thread_times)
+    {
+        req->handle = wine_server_obj_handle(thread);
+        if (!wine_server_call(req)) pid = reply->unix_pid;
+    }
+    SERVER_END_REQ;
+    NtClose(thread);
+    return pid;
+}
+
+
 /***********************************************************************
  *              modify_icon
  *
@@ -112,7 +134,7 @@ static BOOL modify_icon(struct tray_icon *icon, NOTIFYICONDATAW *nid)
                 {
                     struct macdrv_thread_data *thread_data = macdrv_init_thread_data();
 
-                    icon->status_item = macdrv_create_status_item(thread_data->queue);
+                    icon->status_item = macdrv_create_status_item(thread_data->queue, status_item_owner_pid(icon->owner));
                     if (icon->status_item)
                     {
                         TRACE("created status item %p\n", icon->status_item);
@@ -337,6 +359,7 @@ void macdrv_status_item_mouse_button(const macdrv_event *event)
         if (icon->status_item == event->status_item_mouse_button.item)
         {
             UINT msg;
+            LRESULT host_pid;
 
             switch (event->status_item_mouse_button.button)
             {
@@ -353,7 +376,13 @@ void macdrv_status_item_mouse_button(const macdrv_event *event)
             else if (event->status_item_mouse_button.count % 2 == 0)
                 msg += WM_LBUTTONDBLCLK - WM_LBUTTONDOWN;
 
-            send_message(icon->owner, WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS, 0, 0);
+            host_pid = send_message(icon->owner, WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS, msg, 0);
+            if (event->status_item_mouse_button.restore && host_pid <= 1) return;
+            if (host_pid > 1 && event->status_item_mouse_button.button == 1)
+            {
+                if (msg == WM_RBUTTONUP) macdrv_show_status_item_menu(icon->status_item, host_pid);
+                return;
+            }
 
             if (!notify_owner(icon, msg, event->status_item_mouse_button.x, event->status_item_mouse_button.y))
                 return;

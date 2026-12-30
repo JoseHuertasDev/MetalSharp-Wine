@@ -1964,6 +1964,14 @@ LRESULT macdrv_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS:
         activate_on_following_focus();
         TRACE("WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS time %u\n", activate_on_focus_time);
+        /* Explorer is shared. Only the owner knows which BlackWine host
+           launched it and whether the launcher requested native tray actions. */
+        if (getenv("BLACKWINE_LAUNCHER_TRAY") && !strcmp(getenv("BLACKWINE_LAUNCHER_TRAY"), "1") &&
+            getenv("BLACKWINE_HOST_PID"))
+        {
+            if (wp == WM_LBUTTONUP) macdrv_raise_status_item_owner();
+            return atoi(getenv("BLACKWINE_HOST_PID"));
+        }
         return 0;
     case WM_MACDRV_INACTIVE_WINDOW_COMMAND:
         perform_inactive_window_command(hwnd, wp, lp);
